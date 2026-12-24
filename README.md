@@ -45,6 +45,32 @@ package.json              Test commands; no runtime dependencies
    - `MISTRAL_TIMEOUT_MS`: upstream timeout from 1000 to 25000 ms. The default is 25000 ms.
 7. Deploy and review the app’s plain-language **Settings** before sending a message.
 
+### If Pages says the project has only static assets
+
+Dashboard drag-and-drop does not compile a `functions/` folder. An existing Direct Upload project can still be redeployed with Functions through Wrangler; it does not need to be recreated. Direct Upload projects cannot switch to Git integration later, but they can switch between dashboard and Wrangler deployments.
+
+From the **repository root**, on the branch you want to deploy, run:
+
+```bash
+npx wrangler login
+npx wrangler pages project list
+npx wrangler pages deploy public --project-name YOUR_PROJECT --branch YOUR_BRANCH
+```
+
+Replace `YOUR_PROJECT` with the existing Pages project name and `YOUR_BRANCH` with the branch containing the code you want live, often `main`. Running from the repository root is essential: Wrangler uploads the root `functions/` directory alongside `public/`.
+
+After that deployment:
+
+1. Open **Settings → Variables and Secrets** and add `MISTRAL_API_KEY` as a secret for the same production or preview environment. Do not put the key in `wrangler.toml` or source control.
+2. Redeploy so the new variable takes effect.
+3. Verify the Function route without using a key:
+
+```bash
+curl -i https://YOUR_DEPLOYMENT_URL/api/mistral
+```
+
+The expected response is HTTP 405 with `{"error":"Use POST for Mistral requests."}`. An HTML page or a static 404 means the Function was not included in that deployment.
+
 The browser never receives or stores the API key. Chat state is never written to the Pages Function or a database.
 
 **Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota.
