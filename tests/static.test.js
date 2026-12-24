@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { DEFAULT_SETTINGS } from '../public/core.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const core = readFileSync(new URL('../public/core.js', import.meta.url), 'utf8');
+const styles = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
 
 test('HTML ids are unique and every static app reference resolves', () => {
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
@@ -13,12 +15,28 @@ test('HTML ids are unique and every static app reference resolves', () => {
   assert.deepEqual([...new Set(references.filter(id => !ids.includes(id)))], []);
 });
 
-test('static entry point uses only local deployable assets', () => {
+test('the app is a single local chat entry point', () => {
   assert.match(html, /<script type="module" src="\.\/app\.js"><\/script>/);
   assert.match(html, /<link rel="stylesheet" href="\.\/styles\.css">/);
+  assert.match(html, /What’s on your mind\?/);
+  assert.match(html, /Write a message/);
   assert.doesNotMatch(html, /<script[^>]+src="https?:/);
   assert.doesNotMatch(html, /<link[^>]+href="https?:/);
-  assert.doesNotMatch(html, /^\.\.\.\s*$/m);
+  assert.doesNotMatch(html, /side-column|principles|artifact-panel|questions-panel/);
+});
+
+test('user-facing shell avoids implementation jargon and forced response shapes', () => {
+  const visible = html.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ');
+  assert.doesNotMatch(visible, /\bartifact\b|entailment|dependency|provenance|confidence|JSON|endpoint|temperature|maxTokens|recommendation|research|\bP1\b|\bdiff\b/i);
+  assert.doesNotMatch(`${html}\n${app}\n${core}\n${styles}`, /\bartifact\b|recommend books|reading list|book list|\bthesis\b/gi);
+});
+
+test('editable instructions use plain language', () => {
+  const prompts = `${DEFAULT_SETTINGS.replyPrompt}\n${DEFAULT_SETTINGS.sharpenPrompt}\n${DEFAULT_SETTINGS.questionPrompt}`;
+  assert.doesNotMatch(prompts, /JSON|schema|dependenc|artifact|blocks?|confidence|status|endpoint|provenance/i);
+  assert.match(html, /These are starting points, not guarantees/);
+  assert.match(html, /Instructions for replies/);
+  assert.match(html, /Instructions for Sharpen/);
 });
 
 test('browser code never handles authorization headers or API keys', () => {
@@ -26,8 +44,6 @@ test('browser code never handles authorization headers or API keys', () => {
   assert.doesNotMatch(core, /Authorization|MISTRAL_API_KEY|apiKey/);
 });
 
-test('uncertain configuration is visible in the UI', () => {
-  assert.match(html, /Explicitly uncertain configuration/);
-  assert.match(html, /model alias, sampling values, JSON-mode support, upstream endpoint, and prompts are heuristics/i);
-  assert.match(html, /No API key is written to local storage/);
+test('the chat controller imports cleanly without browser globals', async () => {
+  await assert.doesNotReject(import('../public/app.js'));
 });
