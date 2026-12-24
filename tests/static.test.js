@@ -47,3 +47,14 @@ test('browser code never handles authorization headers or API keys', () => {
 test('the chat controller imports cleanly without browser globals', async () => {
   await assert.doesNotReject(import('../public/app.js'));
 });
+
+test('Workers Builds configuration matches the dashboard and contains no secret', () => {
+  const config = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  assert.equal(config.name, 'sharpen-ai');
+  assert.equal(config.main, 'worker/index.js');
+  assert.equal(config.assets.directory, './public');
+  assert.equal(config.assets.binding, 'ASSETS');
+  assert.equal(config.assets.run_worker_first, true);
+  assert.deepEqual(config.previews, {});
+  assert.equal(JSON.stringify(config).includes('MISTRAL_API_KEY'), false);
+});

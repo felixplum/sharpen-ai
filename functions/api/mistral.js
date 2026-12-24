@@ -37,7 +37,7 @@ function validatePayload(payload) {
 
 export async function onRequestPost(context) {
   if (!context.env.MISTRAL_API_KEY) {
-    return json({ error: 'MISTRAL_API_KEY is not configured in Cloudflare Pages.' }, 500);
+    return json({ error: 'MISTRAL_API_KEY is not configured for this Worker.' }, 500);
   }
   let payload;
   try {
