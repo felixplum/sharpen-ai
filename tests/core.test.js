@@ -1,22 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addSideQuestion,
-  answerOpenQuestion,
+  DEFAULT_SETTINGS,
+  addFollowup,
+  answerQuestion,
   applyEmptyRefinement,
   applySharpenResponse,
   approveEscalation,
-  bootstrapArtifact,
-  classifyAnnotation,
-  classifyIntent,
+  bootstrapAnswer,
+  classifyComposer,
+  classifyNote,
   computeClosure,
-  createSideQuestionContext,
+  createChat,
+  createFollowupContext,
+  createReplyMessages,
   createSharpenContext,
-  deriveSynthesis,
-  exportMarkdown,
+  exportChatMarkdown,
   markQuestionUnresolved,
-  moveSideQuestion,
-  sharpenWithoutAnnotations
+  moveFollowup,
+  sharpenWithoutNotes
 } from '../public/core.js';
 
 const NOW = '2026-12-24T12:00:00.000Z';
@@ -28,282 +30,305 @@ function options() {
 
 function fixture() {
   const opts = options();
-  const artifact = bootstrapArtifact('Test recommendation list', {
-    title: 'Test list',
-    items: [
-      { name: 'Alpha', thesis: 'Alpha is the foundational choice for this list.', confidence: 0.8, dependencies: ['shared', 'alpha'] },
-      { name: 'Beta', thesis: 'Beta provides a practical case study for readers.', confidence: 0.7, dependencies: ['shared', 'beta'] },
-      { name: 'Gamma', thesis: 'Gamma offers an unrelated advanced perspective.', confidence: 0.9, dependencies: ['gamma'] }
+  const answer = bootstrapAnswer({
+    blocks: [
+      { kind: 'sentence', group: 0, text: 'Photosynthesis converts light into chemical energy.', confidence: 0.9, dependencies: ['photosynthesis', 'light'], status: 'kept' },
+      { kind: 'sentence', group: 0, text: 'It occurs in chloroplasts.', confidence: 0.8, dependencies: ['chloroplasts'] },
+      { kind: 'bullet', group: null, text: 'Light-dependent reactions happen in thylakoid membranes.', confidence: 0.75, dependencies: ['thylakoid'] },
+      { kind: 'bullet', group: null, text: 'The Calvin cycle uses ATP and NADPH.', confidence: 0.85, dependencies: ['Calvin cycle'] }
     ],
-    openQuestions: [
-      { origin: 'needs-user-input', claimItemIndex: 0, question: 'Theory or cases?', affectedItemIndices: [0, 1] },
-      { origin: 'needs-research', claimItemIndex: 2, question: 'Is Gamma current?', affectedItemIndices: [2] }
+    questions: [
+      { blockIndex: 0, question: 'Do you want the light reactions or the Calvin cycle first?', affectedBlockIndices: [0, 1], check: false },
+      { blockIndex: 2, question: 'Should the membrane detail be checked?', affectedBlockIndices: [2], check: true }
     ]
   }, opts);
-  return { artifact, opts };
+  return { answer, opts };
 }
 
-function annotate(artifact, id, text, itemIds, types, verdict = null, status = 'pending') {
-  const annotation = { id, text, itemIds, types, verdict, status, createdStep: artifact.step, createdAt: NOW, appliedStep: null };
-  artifact.annotations.push(annotation);
-  return annotation;
+function annotate(answer, id, text, blockIds, types, verdict = null, status = 'pending') {
+  const note = { id, text, blockIds, types, verdict, status, createdStep: answer.step, createdAt: NOW, appliedStep: null };
+  answer.notes.push(note);
+  return note;
 }
 
 function keptFixture() {
   const value = fixture();
-  const annotation = annotate(value.artifact, 'keep-alpha', 'Keep this', [value.artifact.items[0].id], ['evaluation'], 'positive');
-  const closure = computeClosure(value.artifact, [annotation]);
-  const result = applyEmptyRefinement(value.artifact, [annotation], closure, value.opts);
-  value.artifact = result.artifact;
+  const note = annotate(value.answer, 'keep-1', 'Keep this', [value.answer.blocks[0].id], ['evaluation'], 'positive');
+  const closure = computeClosure(value.answer, [note]);
+  value.answer = applyEmptyRefinement(value.answer, [note], closure, value.opts).answer;
   return value;
 }
 
-function rejectedFixture() {
+function removedFixture() {
   const value = fixture();
-  const annotation = annotate(value.artifact, 'reject-alpha', 'Too pop-sci', [value.artifact.items[0].id], ['evaluation'], 'negative');
-  const closure = computeClosure(value.artifact, [annotation]);
-  const result = applyEmptyRefinement(value.artifact, [annotation], closure, value.opts);
-  value.artifact = result.artifact;
+  const note = annotate(value.answer, 'remove-1', 'Remove this detail', [value.answer.blocks[0].id], ['evaluation'], 'negative');
+  const closure = computeClosure(value.answer, [note]);
+  value.answer = applyEmptyRefinement(value.answer, [note], closure, value.opts).answer;
   return value;
 }
 
-test('bootstrap declares item anatomy and derives question impact and synthesis', () => {
-  const { artifact } = fixture();
-  assert.equal(artifact.structure, 'list');
-  assert.equal(artifact.items.length, 3);
-  assert.deepEqual(artifact.items[0].provenance.causes, ['initial-generation']);
-  assert.equal(artifact.openQuestions[0].impact, 2);
-  assert.equal(artifact.synthesis[0].kind, 'summary');
-  assert.deepEqual(artifact.synthesis[0].derivedFrom, artifact.items.map(item => item.id));
-  assert.equal(artifact.versions.length, 1);
+test('ordinary prose and bullets share one generic reply model', () => {
+  const { answer } = fixture();
+  assert.equal(answer.role, 'assistant');
+  assert.equal(answer.blocks.length, 4);
+  assert.equal(answer.blocks[0].kind, 'sentence');
+  assert.equal(answer.blocks[1].group, answer.blocks[0].group);
+  assert.equal(answer.blocks[2].kind, 'bullet');
+  assert.equal(answer.blocks[0].status, 'proposed');
+  assert.equal(answer.questions[0].impact, 2);
+  assert.equal(answer.questions[1].kind, 'check');
+  assert.equal(answer.versions.length, 1);
 });
 
-test('no-annotation Sharpen is a byte-identical fixpoint', () => {
-  const { artifact } = keptFixture();
-  const before = JSON.stringify(artifact);
-  const result = sharpenWithoutAnnotations(artifact);
-  assert.strictEqual(result.artifact, artifact);
-  assert.equal(JSON.stringify(result.artifact), before);
-  assert.deepEqual(result.diff, []);
+test('paragraph input is split into selectable sentences in the same paragraph', () => {
+  const { answer } = (() => {
+    const opts = options();
+    return { answer: bootstrapAnswer({ blocks: [{ kind: 'paragraph', text: 'First sentence. Second sentence! Third sentence?' }] }, opts) };
+  })();
+  assert.equal(answer.blocks.length, 3);
+  assert.deepEqual(answer.blocks.map(block => block.kind), ['sentence', 'sentence', 'sentence']);
+  assert.deepEqual(new Set(answer.blocks.map(block => block.group)).size, 1);
 });
 
-test('explicit keep applies locally and conserves every other item', () => {
-  const { artifact, opts } = fixture();
-  const untouched = JSON.stringify(artifact.items[1]);
-  const annotation = annotate(artifact, 'keep-1', 'Keep this', [artifact.items[0].id], ['evaluation'], 'positive');
-  const closure = computeClosure(artifact, [annotation]);
-  const result = applyEmptyRefinement(artifact, [annotation], closure, opts);
-  assert.equal(result.artifact.items[0].status, 'kept');
-  assert.equal(result.artifact.annotations[0].status, 'applied');
-  assert.equal(JSON.stringify(result.artifact.items[1]), untouched);
-  assert.equal(result.diff[0].changeType, 'status');
-  assert.match(deriveSynthesis(result.artifact)[0].content, /1 kept/);
+test('chat titles and normal reply context come from the conversation', () => {
+  const opts = options();
+  const chat = createChat('Explain photosynthesis simply', opts);
+  const answer = bootstrapAnswer({ blocks: [{ kind: 'sentence', group: 0, text: 'Plants use light to make energy.' }] }, opts);
+  chat.messages.push(answer);
+  const followup = { id: 'user-followup', role: 'user', text: 'What about algae?', createdAt: NOW };
+  chat.messages.push(followup);
+  const messages = createReplyMessages(DEFAULT_SETTINGS, chat, followup.id);
+  const context = JSON.parse(messages[1].content);
+  assert.equal(chat.title, 'Explain photosynthesis simply');
+  assert.equal(context.messages.at(-1).text, 'What about algae?');
+  assert.equal(context.messages.length, 3);
+  assert.match(messages[0].content, /Answer naturally and directly/);
 });
 
-test('rejection stays visible, records its reason, and flags dependent questions', () => {
-  const { artifact, opts } = rejectedFixture();
-  const rejected = artifact.items[0];
-  assert.equal(rejected.status, 'rejected');
-  assert.equal(artifact.items.length, 3);
-  assert.equal(artifact.rejectionRegister[0].reason, 'Too pop-sci');
-  assert.equal(artifact.openQuestions[0].shaky, true);
-  assert.match(exportMarkdown(artifact), /Rejection reason: Too pop-sci/);
-  assert.equal(opts.now, NOW);
+test('no-note Sharpen is a byte-identical fixpoint', () => {
+  const { answer } = keptFixture();
+  const before = JSON.stringify(answer);
+  const result = sharpenWithoutNotes(answer);
+  assert.strictEqual(result.answer, answer);
+  assert.equal(JSON.stringify(result.answer), before);
+  assert.deepEqual(result.changes, []);
 });
 
-test('correction closure follows shared dependencies and copies the complement', () => {
-  const { artifact, opts } = fixture();
-  const originalGamma = JSON.stringify(artifact.items[2]);
-  const annotation = annotate(artifact, 'correct-1', 'The shared claim needs correction', [artifact.items[0].id], ['correction']);
-  const closure = computeClosure(artifact, [annotation]);
-  assert.deepEqual(new Set(closure.itemIds), new Set([artifact.items[0].id, artifact.items[1].id]));
-  const context = createSharpenContext(artifact, [annotation], closure);
-  assert.deepEqual(context.editableItems.map(item => item.id), closure.itemIds);
-  assert.equal(context.editableItems.some(item => item.id === artifact.items[2].id), false);
-  const result = applySharpenResponse(artifact, [annotation], {
-    edits: [{ itemId: artifact.items[0].id, causeAnnotationId: annotation.id, justification: 'Alpha declares the corrected shared claim.', thesis: 'Alpha now reflects the corrected shared claim.' }],
-    additions: []
+test('keep applies locally and conserves every other passage', () => {
+  const { answer, opts } = fixture();
+  const untouched = JSON.stringify(answer.blocks[1]);
+  const note = annotate(answer, 'keep-1', 'Keep this', [answer.blocks[0].id], ['evaluation'], 'positive');
+  const closure = computeClosure(answer, [note]);
+  const result = applyEmptyRefinement(answer, [note], closure, opts);
+  assert.equal(result.answer.blocks[0].status, 'kept');
+  assert.equal(result.answer.notes[0].status, 'applied');
+  assert.equal(JSON.stringify(result.answer.blocks[1]), untouched);
+  assert.equal(result.changes[0].changeType, 'status');
+});
+
+test('removed text stays visible with its reason and flags related questions', () => {
+  const { answer } = removedFixture();
+  assert.equal(answer.blocks[0].status, 'rejected');
+  assert.equal(answer.blocks.length, 4);
+  assert.equal(answer.removedRegister[0].reason, 'Remove this detail');
+  assert.equal(answer.questions[0].shaky, true);
+  const chat = createChat('Explain photosynthesis', options());
+  chat.messages.push(answer);
+  assert.match(exportChatMarkdown(chat), /Removed: Remove this detail/);
+});
+
+test('correction scope follows declared relationships and copies the complement', () => {
+  const { answer, opts } = fixture();
+  answer.blocks[1].dependencies = ['photosynthesis'];
+  answer.blocks[2].dependencies = ['thylakoid'];
+  answer.blocks[3].dependencies = ['Calvin cycle'];
+  const untouched = JSON.stringify(answer.blocks[3]);
+  const note = annotate(answer, 'correct-1', 'Correct the light claim', [answer.blocks[0].id], ['correction']);
+  const closure = computeClosure(answer, [note]);
+  assert.deepEqual(new Set(closure.blockIds), new Set([answer.blocks[0].id, answer.blocks[1].id]));
+  const context = createSharpenContext(answer, [note], closure);
+  assert.deepEqual(context.editableBlocks.map(block => block.id), closure.blockIds);
+  const result = applySharpenResponse(answer, [note], {
+    edits: [{ blockId: answer.blocks[0].id, noteId: note.id, reason: 'The note corrects the shared light claim.', text: 'Photosynthesis stores light energy in chemical form.' }]
   }, closure, opts);
-  assert.equal(JSON.stringify(result.artifact.items[2]), originalGamma);
-  assert.equal(result.artifact.items[0].history.length, 2);
-  assert.equal(result.diff[0].causeAnnotationId, annotation.id);
+  assert.equal(JSON.stringify(result.answer.blocks[3]), untouched);
+  assert.equal(result.answer.blocks[0].history.length, 2);
+  assert.equal(result.changes[0].noteId, note.id);
 });
 
-test('out-of-scope edits fail atomically without partial diffs', () => {
-  const { artifact, opts } = fixture();
-  const annotation = annotate(artifact, 'correct-1', 'Correct Alpha only', [artifact.items[0].id], ['correction']);
-  artifact.items[1].dependencies = ['beta'];
-  artifact.items[2].dependencies = ['gamma'];
-  const closure = computeClosure(artifact, [annotation]);
-  const before = JSON.stringify(artifact);
-  assert.throws(() => applySharpenResponse(artifact, [annotation], {
-    edits: [{ itemId: artifact.items[2].id, causeAnnotationId: annotation.id, justification: 'Invalid scope.', thesis: 'Gamma changed outside scope.' }]
-  }, closure, opts), /outside the entailment closure/);
-  assert.equal(JSON.stringify(artifact), before);
-  assert.equal(artifact.annotations[0].status, 'pending');
+test('out-of-scope edits fail atomically', () => {
+  const { answer, opts } = fixture();
+  answer.blocks[1].dependencies = ['chloroplasts'];
+  answer.blocks[2].dependencies = ['thylakoid'];
+  answer.blocks[3].dependencies = ['Calvin cycle'];
+  const note = annotate(answer, 'correct-1', 'Correct only the first sentence', [answer.blocks[0].id], ['correction']);
+  answer.blocks[0].dependencies = ['light'];
+  const closure = computeClosure(answer, [note]);
+  const before = JSON.stringify(answer);
+  assert.throws(() => applySharpenResponse(answer, [note], {
+    edits: [{ blockId: answer.blocks[3].id, noteId: note.id, reason: 'Invalid edit.', text: 'Changed outside scope.' }]
+  }, closure, opts), /outside the requested scope/);
+  assert.equal(JSON.stringify(answer), before);
+  assert.equal(answer.notes[0].status, 'pending');
 });
 
-test('missing justification chains fail atomically', () => {
-  const { artifact, opts } = fixture();
-  const annotation = annotate(artifact, 'correct-1', 'Correct Alpha', [artifact.items[0].id], ['correction']);
-  artifact.items[1].dependencies = ['beta'];
-  const closure = computeClosure(artifact, [annotation]);
-  const before = JSON.stringify(artifact);
-  assert.throws(() => applySharpenResponse(artifact, [annotation], {
-    edits: [{ itemId: artifact.items[0].id, causeAnnotationId: annotation.id, thesis: 'Changed without a reason.' }]
-  }, closure, opts), /no justification chain/);
-  assert.equal(JSON.stringify(artifact), before);
+test('edits without reasons fail atomically', () => {
+  const { answer, opts } = fixture();
+  const note = annotate(answer, 'correct-1', 'Correct this', [answer.blocks[0].id], ['correction']);
+  const closure = computeClosure(answer, [note]);
+  const before = JSON.stringify(answer);
+  assert.throws(() => applySharpenResponse(answer, [note], {
+    edits: [{ blockId: answer.blocks[0].id, noteId: note.id, text: 'Changed without a reason.' }]
+  }, closure, opts), /no reason/);
+  assert.equal(JSON.stringify(answer), before);
 });
 
-test('kept items escalate instead of thawing and explicit approval re-arms the annotation', () => {
-  const { artifact, opts } = keptFixture();
-  const keptBefore = JSON.stringify(artifact.items[0]);
-  const annotation = annotate(artifact, 'correct-kept', 'Correct the kept claim', [artifact.items[0].id], ['correction']);
-  artifact.items[1].dependencies = ['beta'];
-  const closure = computeClosure(artifact, [annotation]);
-  assert.deepEqual(closure.escalationItemIds, [artifact.items[0].id]);
-  const result = applySharpenResponse(artifact, [annotation], {
-    edits: [{ itemId: artifact.items[0].id, causeAnnotationId: annotation.id, justification: 'Model attempted a protected edit.', thesis: 'Protected thesis changed.' }]
+test('kept text escalates instead of changing and approval re-arms the note', () => {
+  const { answer, opts } = keptFixture();
+  answer.blocks[1].dependencies = ['chloroplasts'];
+  answer.blocks[2].dependencies = ['thylakoid'];
+  answer.blocks[3].dependencies = ['Calvin cycle'];
+  answer.blocks[0].dependencies = ['light'];
+  const keptBefore = JSON.stringify(answer.blocks[0]);
+  const note = annotate(answer, 'correct-kept', 'Correct the kept sentence', [answer.blocks[0].id], ['correction']);
+  const closure = computeClosure(answer, [note]);
+  assert.deepEqual(closure.escalationBlockIds, [answer.blocks[0].id]);
+  const result = applySharpenResponse(answer, [note], {
+    edits: [{ blockId: answer.blocks[0].id, noteId: note.id, reason: 'Attempted protected edit.', text: 'Changed kept text.' }]
   }, closure, opts);
-  assert.equal(JSON.stringify(result.artifact.items[0]), keptBefore);
+  assert.equal(JSON.stringify(result.answer.blocks[0]), keptBefore);
   assert.equal(result.warnings.length, 1);
-  const escalation = result.artifact.openQuestions.find(question => question.metadata.escalationItemId === artifact.items[0].id);
+  const escalation = result.answer.questions.find(question => question.metadata.escalationBlockId === answer.blocks[0].id);
   assert.ok(escalation);
-  const approved = approveEscalation(result.artifact, escalation.id, opts);
-  assert.equal(approved.items[0].status, 'proposed');
-  assert.equal(approved.annotations.at(-1).status, 'pending');
-  assert.equal(approved.annotations.at(-1).escalationOf, annotation.id);
+  const approved = approveEscalation(result.answer, escalation.id, opts);
+  assert.equal(approved.blocks[0].status, 'proposed');
+  assert.equal(approved.notes.at(-1).status, 'pending');
+  assert.equal(approved.notes.at(-1).escalationOf, note.id);
 });
 
-test('more-like-this uses a kept item as an example without escalation', () => {
-  const { artifact } = keptFixture();
-  const annotation = annotate(artifact, 'more-1', 'More like this', [artifact.items[0].id], ['direction', 'evaluation'], 'positive');
-  const closure = computeClosure(artifact, [annotation]);
-  assert.equal(closure.additionAllowed, true);
-  assert.deepEqual(closure.escalationItemIds, []);
+test('targeted expansion does not thaw kept text but global directions surface conflicts', () => {
+  const targeted = keptFixture();
+  const targetNote = annotate(targeted.answer, 'expand-1', 'Expand this', [targeted.answer.blocks[0].id], ['direction']);
+  const targetedClosure = computeClosure(targeted.answer, [targetNote]);
+  assert.deepEqual(targetedClosure.escalationBlockIds, []);
+  const globalNote = annotate(targeted.answer, 'expand-all', 'Make everything shorter', [], ['direction']);
+  const globalClosure = computeClosure(targeted.answer, [globalNote]);
+  assert.deepEqual(globalClosure.escalationBlockIds, [targeted.answer.blocks[0].id]);
 });
 
-test('global directions surface kept-item conflicts', () => {
-  const { artifact } = keptFixture();
-  const annotation = annotate(artifact, 'direction-all', 'Make everything shorter', [], ['direction']);
-  const closure = computeClosure(artifact, [annotation]);
-  assert.equal(closure.itemIds.length, 3);
-  assert.deepEqual(closure.escalationItemIds, [artifact.items[0].id]);
-});
-
-test('resurrection gate blocks overlap unless the model argues what changed', () => {
-  const blocked = rejectedFixture();
-  const rejectedId = blocked.artifact.items[0].id;
-  const direction = annotate(blocked.artifact, 'direction-1', 'More case studies', [blocked.artifact.items[1].id], ['direction']);
-  const closure = computeClosure(blocked.artifact, [direction]);
-  const addition = { causeAnnotationId: direction.id, justification: 'Direction requests another case.', name: 'Alpha', thesis: 'Alpha is the foundational choice for this list.', confidence: 0.6, dependencies: ['shared'] };
-  const blockedResult = applySharpenResponse(blocked.artifact, [direction], { additions: [addition] }, closure, blocked.opts);
-  assert.equal(blockedResult.artifact.items.length, 3);
+test('removed text cannot return without an explicit explanation', () => {
+  const blocked = removedFixture();
+  const removedId = blocked.answer.blocks[0].id;
+  const direction = annotate(blocked.answer, 'direction-1', 'Add another detail', [blocked.answer.blocks[1].id], ['direction']);
+  const closure = computeClosure(blocked.answer, [direction]);
+  const addition = { noteId: direction.id, reason: 'The note asks for another detail.', text: 'Photosynthesis converts light into chemical energy.', kind: 'sentence', group: 1, confidence: 0.7, dependencies: ['light'] };
+  const blockedResult = applySharpenResponse(blocked.answer, [direction], { additions: [addition] }, closure, blocked.opts);
+  assert.equal(blockedResult.answer.blocks.length, 4);
   assert.equal(blockedResult.metrics.blockedResurrections, 1);
-  assert.match(blockedResult.warnings[0], /Blocked/);
 
-  const allowed = rejectedFixture();
-  const allowedRejectedId = allowed.artifact.items[0].id;
-  const allowedDirection = annotate(allowed.artifact, 'direction-1', 'More case studies', [allowed.artifact.items[1].id], ['direction']);
-  const allowedClosure = computeClosure(allowed.artifact, [allowedDirection]);
-  const allowedResult = applySharpenResponse(allowed.artifact, [allowedDirection], {
-    additions: [{ ...addition, causeAnnotationId: allowedDirection.id, resurrectionOf: allowedRejectedId, resurrectionReason: 'The new edition adds the requested empirical case studies.' }]
+  const allowed = removedFixture();
+  const allowedRemovedId = allowed.answer.blocks[0].id;
+  const allowedNote = annotate(allowed.answer, 'direction-1', 'Add another detail', [allowed.answer.blocks[1].id], ['direction']);
+  const allowedClosure = computeClosure(allowed.answer, [allowedNote]);
+  const allowedResult = applySharpenResponse(allowed.answer, [allowedNote], {
+    additions: [{ ...addition, noteId: allowedNote.id, replacesRemovedId: allowedRemovedId, resurrectionReason: 'You asked for this exact detail back with more context.' }]
   }, allowedClosure, allowed.opts);
-  assert.equal(allowedResult.artifact.items.length, 4);
-  assert.equal(allowedResult.diff[0].changeType, 'resurrection');
-  assert.equal(rejectedId, allowedRejectedId);
+  assert.equal(allowedResult.answer.blocks.length, 5);
+  assert.equal(allowedResult.changes[0].changeType, 'resurrection');
+  assert.equal(removedId, allowedRemovedId);
 });
 
-test('an explicit positive verdict can re-accept a rejected item', () => {
-  const { artifact, opts } = rejectedFixture();
-  const rejectedId = artifact.items[0].id;
-  const annotation = annotate(artifact, 'reaccept-1', 'Keep this after reconsideration', [rejectedId], ['evaluation'], 'positive');
-  const closure = computeClosure(artifact, [annotation]);
-  assert.ok(closure.itemIds.includes(rejectedId));
-  const result = applyEmptyRefinement(artifact, [annotation], closure, opts);
-  assert.equal(result.artifact.items[0].status, 'kept');
-  assert.equal(result.artifact.rejectionRegister[0].reacceptedStep, result.artifact.step);
+test('an explicit keep can restore removed text without leaking it into model context', () => {
+  const { answer, opts } = removedFixture();
+  const removedId = answer.blocks[0].id;
+  const restore = annotate(answer, 'restore-1', 'Keep this after reconsideration', [removedId], ['evaluation'], 'positive');
+  const direction = annotate(answer, 'direction-1', 'Add another detail', [answer.blocks[1].id], ['direction']);
+  const closure = computeClosure(answer, [restore, direction]);
+  const context = createSharpenContext(answer, [restore, direction], closure);
+  assert.equal(context.protectedBlocks.some(block => block.id === removedId), false);
+  assert.equal(context.editableBlocks.some(block => block.id === removedId), false);
+  const result = applyEmptyRefinement(answer, [restore], computeClosure(answer, [restore]), opts);
+  assert.equal(result.answer.blocks[0].status, 'kept');
+  assert.equal(result.answer.removedRegister[0].reacceptedStep, result.answer.step);
 });
 
-test('undecided targeting becomes an open question instead of a guessed edit', () => {
-  const { artifact, opts } = fixture();
-  const beforeItems = JSON.stringify(artifact.items);
-  const annotation = annotate(artifact, 'correction-unknown', 'Correct the year', [], ['correction']);
-  const closure = computeClosure(artifact, [annotation]);
+test('unclear note targeting becomes a question instead of a guessed edit', () => {
+  const { answer, opts } = fixture();
+  const before = JSON.stringify(answer.blocks);
+  const note = annotate(answer, 'correct-unknown', 'Correct the year', [], ['correction']);
+  const closure = computeClosure(answer, [note]);
   assert.equal(closure.undecided.length, 1);
-  const result = applyEmptyRefinement(artifact, [annotation], closure, opts);
-  assert.equal(JSON.stringify(result.artifact.items), beforeItems);
-  assert.equal(result.artifact.openQuestions.at(-1).metadata.undecided, true);
-  assert.match(result.artifact.versions.at(-1).note, /empty entailment closure/);
+  const result = applyEmptyRefinement(answer, [note], closure, opts);
+  assert.equal(JSON.stringify(result.answer.blocks), before);
+  assert.equal(result.answer.questions.at(-1).metadata.undecided, true);
 });
 
-test('question answers are immediate local diffs and research failures stay visible', () => {
-  const { artifact, opts } = fixture();
-  const beforeItems = JSON.stringify(artifact.items);
-  const answered = answerOpenQuestion(artifact, artifact.openQuestions[0].id, 'Case studies', opts);
-  assert.equal(answered.openQuestions[0].status, 'resolved');
-  assert.equal(answered.openQuestions[0].answer, 'Case studies');
-  assert.equal(answered.versions.at(-1).diff[0].changeType, 'answer');
-  assert.equal(JSON.stringify(answered.items), beforeItems);
-  const unresolved = markQuestionUnresolved(answered, answered.openQuestions[1].id, opts);
-  assert.equal(unresolved.openQuestions[1].status, 'unresolved');
-  assert.equal(unresolved.openQuestions[1].residualUncertainty, 'low confidence');
+test('structure requests can change prose into bullets inside the requested scope', () => {
+  const { answer, opts } = fixture();
+  const note = annotate(answer, 'structure-1', 'Turn this into a bullet', [answer.blocks[0].id], ['structure', 'direction']);
+  const closure = computeClosure(answer, [note]);
+  const result = applySharpenResponse(answer, [note], {
+    edits: [{ blockId: answer.blocks[0].id, noteId: note.id, reason: 'You asked for a bullet.', kind: 'bullet', group: null }]
+  }, closure, opts);
+  assert.equal(result.answer.blocks[0].kind, 'bullet');
+  assert.equal(result.answer.blocks[0].group, null);
 });
 
-test('side-question context excludes rejected items, pending annotations, and transcripts', () => {
-  const { artifact, opts } = rejectedFixture();
-  const pending = annotate(artifact, 'pending-1', 'Pending correction', [artifact.items[1].id], ['correction']);
-  const context = createSideQuestionContext(artifact, artifact.items[1].id, 'What does Beta mean?');
-  assert.equal(context.currentArtifactItems.some(item => item.status === 'rejected'), false);
-  assert.equal(context.appliedAnnotations.some(annotation => annotation.id === pending.id), false);
-  assert.equal(context.pendingAnnotationsExcluded, true);
+test('question answers are immediate and unchecked questions remain visible', () => {
+  const { answer, opts } = fixture();
+  const before = JSON.stringify(answer.blocks);
+  const answered = answerQuestion(answer, answer.questions[0].id, 'Start with the light reactions.', opts);
+  assert.equal(answered.questions[0].status, 'resolved');
+  assert.equal(answered.questions[0].answer, 'Start with the light reactions.');
+  assert.equal(answered.versions.at(-1).changes[0].changeType, 'answer');
+  assert.equal(JSON.stringify(answered.blocks), before);
+  const unresolved = markQuestionUnresolved(answered, answered.questions[1].id);
+  assert.equal(unresolved.questions[1].status, 'unresolved');
+  assert.equal(unresolved.questions[1].residualUncertainty, 'low confidence');
+});
+
+test('follow-ups use selected text without chat transcript or pending notes', () => {
+  const { answer, opts } = removedFixture();
+  const pending = annotate(answer, 'pending-1', 'Pending edit', [answer.blocks[1].id], ['correction']);
+  const context = createFollowupContext(answer, answer.blocks[1].id, 'What does this mean?');
+  assert.equal(context.currentReply.some(block => block.status === 'rejected'), false);
+  assert.equal(context.appliedNotes.some(note => note.id === pending.id), false);
+  assert.equal(context.pendingNotesExcluded, true);
   assert.equal(context.chatTranscriptExcluded, true);
-  assert.equal(context.otherSideQuestionThreadsExcluded, true);
-  const beforeItems = JSON.stringify(artifact.items);
-  const withQuestion = addSideQuestion(artifact, artifact.items[1].id, 'What does Beta mean?', 'A local answer.', [], opts);
-  assert.equal(JSON.stringify(withQuestion.items), beforeItems);
-  assert.equal(withQuestion.step, artifact.step);
-  const moved = moveSideQuestion(withQuestion, withQuestion.sideQuestions[0].id, artifact.items[2].id);
-  assert.equal(moved.sideQuestions[0].itemId, artifact.items[2].id);
+  assert.equal(context.otherFollowupsExcluded, true);
+  const before = JSON.stringify(answer.blocks);
+  const withFollowup = addFollowup(answer, answer.blocks[1].id, 'What does this mean?', 'A short answer.', [], opts);
+  assert.equal(JSON.stringify(withFollowup.blocks), before);
+  assert.equal(withFollowup.step, answer.step);
+  const moved = moveFollowup(withFollowup, withFollowup.replies[0].id, answer.blocks[2].id);
+  assert.equal(moved.replies[0].blockId, answer.blocks[2].id);
+  assert.throws(() => createFollowupContext(answer, answer.blocks[0].id, 'Why removed?'), /excluded/);
 });
 
-test('annotation and intent classification preserve overlapping meanings', () => {
-  assert.deepEqual(classifyAnnotation('More like this'), { types: ['direction', 'evaluation'], verdict: 'positive' });
-  assert.deepEqual(classifyAnnotation('The edition is 2019, not 2021'), { types: ['correction'], verdict: null });
-  assert.equal(classifyAnnotation('Too pop-sci').verdict, 'negative');
-  assert.equal(classifyIntent({ text: 'What does chapter 3 mean?', hasArtifact: true, selectedCount: 1, hasAnchor: true }), 'side-question');
-  assert.equal(classifyIntent({ text: 'More case studies', hasArtifact: true, selectedCount: 0, hasAnchor: false }), 'artifact-feedback');
-  assert.equal(classifyIntent({ text: 'Recommend trips', hasArtifact: false, selectedCount: 0, hasAnchor: false }), 'new-task');
+test('composer routing distinguishes chat, notes, and selected follow-ups', () => {
+  assert.equal(classifyComposer({ text: 'Explain quantum computing', hasSelection: false, hasAnswer: true }), 'chat');
+  assert.equal(classifyComposer({ text: 'Make this shorter', hasSelection: false, hasAnswer: true }), 'note-latest');
+  assert.equal(classifyComposer({ text: 'Why is this important?', hasSelection: true, hasAnswer: true }), 'question');
+  assert.equal(classifyComposer({ text: 'Too technical', hasSelection: true, hasAnswer: true }), 'note');
 });
 
-test('Markdown export includes current state, questions, and per-item history', () => {
-  const { artifact } = keptFixture();
-  const markdown = exportMarkdown(artifact);
-  assert.match(markdown, /# Test list/);
-  assert.match(markdown, /Alpha.*kept/);
-  assert.match(markdown, /## Open questions/);
-  assert.match(markdown, /History:/);
-  assert.match(markdown, /## Refinement history/);
+test('note classification preserves corrections and overlapping meanings', () => {
+  assert.deepEqual(classifyNote('The edition is 2019, not 2021'), { types: ['correction'], verdict: null });
+  assert.equal(classifyNote('Remove this').verdict, 'negative');
+  assert.deepEqual(classifyNote('More like this'), { types: ['direction', 'evaluation'], verdict: 'positive' });
 });
 
-test('task-like input opens a new artifact while feedback stays on the active artifact', () => {
-  assert.equal(classifyIntent({ text: 'Recommend trips to Kyoto', hasArtifact: true, selectedCount: 0, hasAnchor: true }), 'new-task');
-  assert.equal(classifyIntent({ text: 'Give me more case studies', hasArtifact: true, selectedCount: 0, hasAnchor: false }), 'artifact-feedback');
-});
-
-test('rejected items cannot be side-question targets', () => {
-  const { artifact } = rejectedFixture();
-  assert.throws(() => createSideQuestionContext(artifact, artifact.items[0].id, 'Why was this rejected?'), /excluded/);
-});
-
-test('explicit re-acceptance never leaks rejected content into model context', () => {
-  const { artifact } = rejectedFixture();
-  const rejectedId = artifact.items[0].id;
-  const reaccept = annotate(artifact, 'reaccept-1', 'Keep this after reconsideration', [rejectedId], ['evaluation'], 'positive');
-  const direction = annotate(artifact, 'direction-1', 'More case studies', [artifact.items[1].id], ['direction']);
-  const closure = computeClosure(artifact, [reaccept, direction]);
-  const context = createSharpenContext(artifact, [reaccept, direction], closure);
-  assert.equal(context.protectedItems.some(item => item.id === rejectedId), false);
-  assert.equal(context.editableItems.some(item => item.id === rejectedId), false);
-  assert.equal(context.rejectedItemsExcluded, true);
+test('chat export contains ordinary messages, notes, follow-ups, and questions', () => {
+  const opts = options();
+  const chat = createChat('Explain photosynthesis', opts);
+  const { answer } = fixture();
+  annotate(answer, 'note-1', 'Keep this', [answer.blocks[0].id], ['evaluation'], 'positive', 'applied');
+  answer.replies.push({ id: 'followup-1', blockId: answer.blocks[0].id, question: 'Why?', answer: 'Because light drives the reaction.', conflicts: [], createdAt: NOW });
+  chat.messages.push(answer);
+  const markdown = exportChatMarkdown(chat);
+  assert.match(markdown, /\*\*You\*\*/);
+  assert.match(markdown, /\*\*Sharpen\*\*/);
+  assert.match(markdown, /Note: Keep this/);
+  assert.match(markdown, /Follow-up: Why\?/);
+  assert.match(markdown, /Question:/);
 });

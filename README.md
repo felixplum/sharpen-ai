@@ -1,34 +1,31 @@
 # Sharpen
 
-Sharpen is an LLM interface that turns answers into structured, persistent artifacts refined through inline feedback. The chat is the commentary track; the artifact is the product.
+Sharpen is a general-purpose chat interface with one additional gesture: select any sentence or bullet in a reply, leave a note, and choose **Sharpen** to revise only what that note requires.
 
-This repository contains a dependency-free MVP for Cloudflare Pages. It uses vanilla HTML, CSS, and JavaScript in the browser, a Cloudflare Pages Function for Mistral API calls, and browser local storage for all application state.
+The interface is a single clean chat column. It does not expose the underlying data model or require any special vocabulary. Ordinary messages, explanations, prose, bullets, and follow-up questions all use the same composer.
 
-## Included in the MVP
+## What the app does
 
-- Recommendation-list artifact generation with a thesis, status, confidence triage, and declared dependencies per item
-- Click and drag selection across whole item blocks
-- Evaluation, correction, direction, and structure annotations in one heuristic-routed composer
-- Explicit-gesture-only Sharpen with scoped model edits and cause-grouped diffs
-- System-enforced conservation outside the computed entailment closure
-- Frozen kept items with an explicit escalation path
-- Visible rejected items, rejection reasons, and a resurrection gate
-- Open questions sorted by derived affected-item count, hover linking, and inline answers
-- Side-question cards with isolated context, conflict display, and drag-to-correct routing
-- Derived summary and ranking projections
-- Per-item history, artifact versions, a local artifact index, and Markdown export
-- A no-annotation Sharpen fixpoint test in CI
-- Editable, visibly uncertain Mistral model, sampling, JSON-mode, endpoint, and prompt settings
+- Handles ordinary back-and-forth chat without forcing a list or any other response shape
+- Splits prose into selectable sentences and keeps bullets selectable as whole units
+- Supports click and drag selection across sentences and bullets
+- Keeps notes next to the text they concern
+- Applies keep/remove choices locally and revises other text only after **Sharpen**
+- Shows changes inline, grouped by the note that caused them
+- Attaches follow-up answers to the selected text without rewriting it
+- Surfaces clarifying questions inline and accepts answers in place
+- Saves chats and settings in browser local storage
+- Exports a chat as Markdown
 
 ## Project structure
 
 ```text
 public/
-  index.html              Static application shell
-  styles.css              Responsive light/dark UI
-  app.js                  Browser controller and local persistence
-  core.js                 Pure artifact, closure, conservation, and export logic
-  mistral.js              Same-origin browser API client
+  index.html              Chat shell and plain-language settings
+  styles.css              Responsive light/dark chat UI
+  app.js                  Chat controller, selection, and local persistence
+  core.js                 Generic messages, notes, scoped revision, and export
+  mistral.js              Same-origin browser client
 functions/
   api/mistral.js          Cloudflare Pages Function and credential boundary
 tests/                    Node built-in test suites
@@ -38,44 +35,44 @@ package.json              Test commands; no runtime dependencies
 
 ## Deploy to Cloudflare Pages
 
-1. Push this repository to GitHub and create a Cloudflare Pages project connected to it.
+1. Create a Cloudflare Pages project connected to this GitHub repository.
 2. Use no framework preset and leave the build command empty.
 3. Set the build output directory to `public`.
-4. Keep `functions/` at the repository root. Cloudflare Pages publishes `functions/api/mistral.js` as `/api/mistral`.
+4. Keep `functions/` at the repository root. Cloudflare publishes `functions/api/mistral.js` as `/api/mistral`.
 5. In **Settings → Environment variables**, add `MISTRAL_API_KEY` as a secret for the relevant production and preview environments.
 6. Optionally set:
-   - `MISTRAL_API_URL`: upstream chat-completions URL. The coded default is `https://api.mistral.ai/v1/chat/completions`; verify it against current Mistral documentation.
+   - `MISTRAL_API_URL`: upstream chat-completions URL. The default is `https://api.mistral.ai/v1/chat/completions`.
    - `MISTRAL_TIMEOUT_MS`: upstream timeout from 1000 to 25000 ms. The default is 25000 ms.
-7. Deploy, open the app, and review **Settings** before making a real request.
+7. Deploy and review the app’s plain-language **Settings** before sending a message.
 
-The browser never receives or stores the API key. Artifact state is never written to the Pages Function or a database.
+The browser never receives or stores the API key. Chat state is never written to the Pages Function or a database.
 
 **Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota.
 
 ## Local preview
 
-The static UI and local demo need no install or build step. Serve `public/` with any loopback-only static server. For example:
+Serve `public/` with a loopback-only static server:
 
 ```bash
 python3 -m http.server 8080 --bind 127.0.0.1 --directory public
 ```
 
-The demo works without Mistral. Real generation, Sharpen, and side questions need the Pages Function and `MISTRAL_API_KEY`; a plain static server does not provide that route. If Wrangler is installed, `wrangler pages dev public` can provide the local Functions runtime.
+The interface loads without installation, but replies require the Pages Function and `MISTRAL_API_KEY`. If Wrangler is installed, `wrangler pages dev public` provides the local Functions runtime.
 
-## Configuration uncertainty
+## Settings and uncertainty
 
-The defaults are starting points, not verified claims about a Mistral account or current model catalog. They are intentionally editable and labeled as uncertain in the UI.
+The UI uses plain language and labels every default as a starting point rather than a guarantee.
 
-| Setting | Default | Uncertainty |
+| UI setting | Developer meaning | What remains uncertain |
 | --- | --- | --- |
-| Model | `mistral-large-latest` | Used in Mistral's current examples; confirm account availability, context size, and task fit |
-| Temperature | `0.2` | A refinement heuristic; tune for the selected model |
-| Max output tokens | `2400` | Confirm the model and account limits |
-| JSON mode | Enabled | `json_object` is documented; confirm support for the chosen model and disable it if rejected |
-| Browser timeout | `45000` ms | Tune for network and Pages Function limits |
-| Upstream URL | Native `/v1/chat/completions` endpoint | Documented by Mistral; confirm the endpoint and API version for your account |
-| Generation, Sharpen, and side-question prompts | Editable heuristics | Validate structured-output behavior with the selected model |
-| Intent router | Local keyword heuristic | No model classifier or telemetry yet; misroutes need manual correction |
+| Model name | `mistral-large-latest` | Account availability, context size, cost, and task fit |
+| Creativity | Sampling temperature | The right value for the selected model and task |
+| Response length | Maximum output tokens | Model and account limits |
+| Instructions for replies | Editable natural-language prefix | Structured-response behavior varies by model |
+| Instructions for Sharpen | Editable natural-language prefix | Revision quality varies by model and prompt |
+| Instructions for follow-up questions | Editable natural-language prefix | Conflict detection varies by model and prompt |
+
+The connection defaults are not exposed as user-facing technical controls. The native endpoint and `json_object` mode are documented by Mistral; account and model support still need verification.
 
 Documentation checked on 2026-12-24:
 
@@ -85,22 +82,21 @@ Documentation checked on 2026-12-24:
 
 ## Local persistence and privacy
 
-- `sharpen.state.v1` stores artifacts, items, annotations, rejection registers, open questions, side questions, versions, convergence metadata, and the active artifact index.
-- `sharpen.settings.v1` stores the model alias, route, sampling values, timeout, JSON-mode choice, and prompts.
-- Clearing site data removes these records. Markdown export is the portable backup format in this MVP.
-- There is no cross-session preference learning and no server-side artifact database.
-- Task content and the scoped context described below are sent to Mistral for generation, Sharpen, and side questions. Rejected items, pending annotations, chat transcripts, and other side-question threads are excluded from side-question context.
+- `sharpen.chat.v2` stores chats, ordinary messages, replies, selectable text, notes, follow-ups, questions, changes, and convergence metadata.
+- `sharpen.settings.v2` stores the model name, sampling choices, response length, connection defaults, and editable instructions.
+- Clearing site data removes these records. Export is the portable backup format.
+- There is no cross-chat preference learning and no server-side chat database.
+- Normal replies use recent chat history. A follow-up attached to selected text receives only the current reply, applied notes, and that question—not the chat transcript, pending notes, or other follow-up threads.
 
-## Refinement correctness model
+## Revision correctness
 
-1. Annotations remain pending until the explicit **Sharpen** gesture.
-2. `computeClosure` uses declared dependencies to determine the writable item set. Undecidable targeting becomes an open question.
-3. `createSharpenContext` sends only editable closure items and protected kept items. It does not ask the model to regenerate the artifact.
-4. The system, not the model, applies explicit keep/reject verdicts. Kept items require an escalation approval before revision.
-5. `applySharpenResponse` accepts only justified edits inside the closure. Additions are separately gated by the annotations and rejection register.
-6. `assertConservation` compares every item outside the closure and rejects deletion, drift, or silent kept-item changes. A failed response commits no partial diff.
-7. Summary and ranking elements are recomputed from item state rather than reread through the model.
-8. With no pending annotations, Sharpen returns the same artifact object and a byte-identical JSON serialization. Convergence streaks live in separate metadata so the settled badge does not violate that fixpoint.
+1. Notes remain pending until **Sharpen** is chosen for that reply.
+2. Declared relationships determine which passages may change. Unclear targeting becomes a question.
+3. Only editable passages are sent for revision. Removed passages and unrelated chat history are excluded.
+4. Keep/remove choices are applied by the system, not delegated to the model. Kept text requires explicit permission before revision.
+5. Every proposed edit needs a valid note and reason. Out-of-scope or unjustified responses fail without committing a partial revision.
+6. Every passage outside the requested scope is compared byte-for-byte. Kept and removed passages have additional protection.
+7. With no new notes, Sharpen returns the same reply object and byte-identical serialization. Convergence metadata is stored separately.
 
 ## Verification
 
@@ -109,17 +105,15 @@ npm run check
 npm test
 ```
 
-The Node suites cover idempotence, dependency closure, conservation, atomic scope failures, justification chains, kept-item escalation, explicit re-acceptance, resurrection gating, question resolution, side-question isolation, intent classification, Markdown export, proxy validation, credential non-disclosure, and static HTML/JS integration. CI runs both commands on pushes and pull requests.
+The suites cover generic prose and bullets, normal chat context, selection routing, inline notes, idempotence, conservation, atomic scope failures, kept-text escalation, removed-text restoration, follow-up isolation, exports, proxy validation, credential non-disclosure, and checks that the user-facing shell avoids implementation jargon and forced response shapes. CI runs both commands on pushes and pull requests.
 
-The proxy tests mock the upstream fetch. Real Mistral behavior and real-browser interaction still require a deployed smoke test with the chosen model and prompts.
+Proxy tests mock the upstream fetch. Real-browser interaction and live Mistral behavior still require a deployed smoke test with the chosen model and instructions.
 
-## Deliberate MVP limits
+## Current limits
 
-- Only recommendation lists are rendered. **Wrong shape?** preserves structure feedback, but hierarchy, table, timeline, and prose rendering are P1.
-- Needs-research questions can be answered manually or marked unresolved. The batched web-search/page-fetch loop is P1.
-- Plain-chat crystallization, dissolve-to-chat, cross-artifact resurfacing, telemetry, and multiple active artifacts are not included.
-- The intent router is a visible heuristic, not the PRD's target production classifier.
-- Confidence is used for question triage and linked weak-spot display only; it is not presented as a correctness guarantee.
+- Automated web research is not included. Questions that need checking can be answered manually or left unresolved.
+- Tables, timelines, and other specialized renderers are not included; ordinary prose, sentences, headings, and bullets are supported.
+- There is no telemetry, cross-chat resurfacing, or automated preference learning.
 
 ## License
 
