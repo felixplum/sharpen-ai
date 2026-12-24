@@ -71,6 +71,7 @@ test('valid POST requests reach Mistral through the Worker proxy', async () => {
     assert.equal(upstreamUrl, 'https://api.mistral.ai/v1/chat/completions');
     assert.equal(upstreamOptions.headers.Authorization, 'Bearer unit-test-key');
     assert.equal(JSON.parse(upstreamOptions.body).max_tokens, 100);
+    assert.equal(JSON.parse(upstreamOptions.body).reasoning_effort, 'low');
     assert.equal(JSON.stringify(await response.json()).includes('unit-test-key'), false);
   } finally {
     globalThis.fetch = originalFetch;

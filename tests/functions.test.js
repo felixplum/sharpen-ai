@@ -47,11 +47,34 @@ test('proxy forwards validated chat parameters and JSON mode', async () => {
     assert.equal(upstreamOptions.headers.Authorization, 'Bearer unit-test-key');
     const forwarded = JSON.parse(upstreamOptions.body);
     assert.equal(forwarded.max_tokens, 100);
+    assert.equal(forwarded.reasoning_effort, 'low');
     assert.deepEqual(forwarded.response_format, { type: 'json_object' });
     assert.equal(JSON.stringify(await response.json()).includes('unit-test-key'), false);
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('proxy does not send Large 4 reasoning settings to other models', async () => {
+  const originalFetch = globalThis.fetch;
+  let forwarded;
+  globalThis.fetch = async (url, options) => {
+    forwarded = JSON.parse(options.body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }), { status: 200 });
+  };
+  try {
+    const response = await onRequestPost(context({ ...payload(), model: 'another-model' }));
+    assert.equal(response.status, 200);
+    assert.equal('reasoning_effort' in forwarded, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('proxy rejects output budgets above the reviewed limit', async () => {
+  const response = await onRequestPost(context({ ...payload(), maxTokens: 16385 }));
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /between 1 and 16384/);
 });
 
 test('proxy surfaces upstream failure without exposing credentials', async () => {

@@ -51,7 +51,7 @@ function loadState() {
   }
 }
 
-function sanitizeSettings(candidate) {
+export function sanitizeSettings(candidate) {
   const merged = { ...DEFAULT_SETTINGS, ...(candidate && typeof candidate === 'object' ? candidate : {}) };
   const numberOr = (value, fallback, minimum, maximum) => {
     const number = Number(value);
@@ -61,8 +61,8 @@ function sanitizeSettings(candidate) {
     model: typeof merged.model === 'string' && /^[a-zA-Z0-9._-]{1,120}$/.test(merged.model) ? merged.model : DEFAULT_SETTINGS.model,
     apiRoute: typeof merged.apiRoute === 'string' && /^\/(?!\/)/.test(merged.apiRoute) ? merged.apiRoute : DEFAULT_SETTINGS.apiRoute,
     temperature: numberOr(merged.temperature, DEFAULT_SETTINGS.temperature, 0, 1.5),
-    maxTokens: Math.round(numberOr(merged.maxTokens, DEFAULT_SETTINGS.maxTokens, 1, 8192)),
-    timeoutMs: Math.round(numberOr(merged.timeoutMs, DEFAULT_SETTINGS.timeoutMs, 1000, 120000)),
+    maxTokens: Math.round(numberOr(merged.maxTokens, DEFAULT_SETTINGS.maxTokens, 4000, 16384)),
+    timeoutMs: Math.round(numberOr(merged.timeoutMs, DEFAULT_SETTINGS.timeoutMs, 60000, 120000)),
     jsonMode: Boolean(merged.jsonMode),
     replyPrompt: typeof merged.replyPrompt === 'string' && merged.replyPrompt.trim() ? merged.replyPrompt : DEFAULT_SETTINGS.replyPrompt,
     sharpenPrompt: typeof merged.sharpenPrompt === 'string' && merged.sharpenPrompt.trim() ? merged.sharpenPrompt : DEFAULT_SETTINGS.sharpenPrompt,
@@ -444,9 +444,9 @@ async function generateReply(chatId, userMessageId) {
     chat.updatedAt = new Date().toISOString();
     saveState();
     render(true);
-  } catch {
+  } catch (error) {
     errorState = { userMessageId };
-    showNotice('I couldn’t get a reply. Check your connection and settings, then try again.');
+    showNotice(error instanceof Error ? error.message : 'I couldn’t get a reply. Check your connection and settings, then try again.');
     render();
   } finally {
     setBusy(false);
@@ -496,9 +496,9 @@ async function sharpen(answerId) {
     saveState();
     render();
     toast(result.changes.length ? 'Reply sharpened.' : 'Nothing needed to change.');
-  } catch {
+  } catch (error) {
     errorState = { answerId: answer.id };
-    showNotice('I couldn’t sharpen this reply. Your notes are still here. Try again.');
+    showNotice(error instanceof Error ? `${error.message} Your notes are still here.` : 'I couldn’t sharpen this reply. Your notes are still here. Try again.');
     render();
   } finally {
     setBusy(false);
@@ -522,8 +522,8 @@ async function askFollowup(answerId, blockId, question) {
     replaceAnswer(chat, addFollowup(answer, blockId, question, response.answer, conflicts));
     saveState();
     render();
-  } catch {
-    showNotice('I couldn’t answer that follow-up. Try again.');
+  } catch (error) {
+    showNotice(error instanceof Error ? error.message : 'I couldn’t answer that follow-up. Try again.');
   } finally {
     setBusy(false);
     render();

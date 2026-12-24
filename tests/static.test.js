@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DEFAULT_SETTINGS } from '../public/core.js';
+import { sanitizeSettings } from '../public/app.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -37,6 +38,14 @@ test('editable instructions use plain language', () => {
   assert.match(html, /These are starting points, not guarantees/);
   assert.match(html, /Instructions for replies/);
   assert.match(html, /Instructions for Sharpen/);
+});
+
+test('saved settings from the broken default receive enough room and time', () => {
+  const saved = sanitizeSettings({ ...DEFAULT_SETTINGS, maxTokens: 2400, timeoutMs: 45000 });
+  assert.equal(saved.maxTokens, 4000);
+  assert.equal(saved.timeoutMs, 60000);
+  assert.equal(DEFAULT_SETTINGS.maxTokens, 4000);
+  assert.equal(DEFAULT_SETTINGS.timeoutMs, 90000);
 });
 
 test('browser code never handles authorization headers or API keys', () => {

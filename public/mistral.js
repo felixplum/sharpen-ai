@@ -30,10 +30,18 @@ export async function requestMistral(settings, messages, options = {}) {
 }
 
 export function extractMessageContent(data) {
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) return content.map(part => part.text || '').join('');
-  throw new Error('Mistral returned no message content.');
+  const choice = data?.choices?.[0];
+  if (choice?.finish_reason === 'length') {
+    throw new Error('The reply ran out of room before it finished. Choose a longer response length in Settings, then try again.');
+  }
+  const content = choice?.message?.content;
+  const text = typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.map(part => part?.type === 'text' && typeof part.text === 'string' ? part.text : '').join('')
+      : '';
+  if (!text.trim()) throw new Error('The reply came back empty. Try again; if it keeps happening, choose a longer response length in Settings.');
+  return text;
 }
 
 export function parseJsonContent(content) {

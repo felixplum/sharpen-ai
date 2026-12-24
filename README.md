@@ -57,7 +57,7 @@ The expected response is HTTP 405 with `{"error":"Use POST for Mistral requests.
 Optional runtime settings:
 
 - `MISTRAL_API_URL`: upstream chat-completions URL. The default is `https://api.mistral.ai/v1/chat/completions`.
-- `MISTRAL_TIMEOUT_MS`: upstream timeout from 1000 to 25000 ms. The default is 25000 ms.
+- `MISTRAL_TIMEOUT_MS`: upstream timeout from 1000 to 120000 ms. The default is 60000 ms.
 
 The browser never receives or stores the API key. Chat state is never written to the Worker or a database.
 
@@ -81,12 +81,12 @@ The UI uses plain language and labels every default as a starting point rather t
 | --- | --- | --- |
 | Model name | `mistral-large-latest` | Account availability, context size, cost, and task fit |
 | Creativity | Sampling temperature | The right value for the selected model and task |
-| Response length | Maximum output tokens | Model and account limits |
+| Response length | Maximum output tokens; defaults to 4000 | Reasoning and the visible answer share this budget, so larger replies may need more room |
 | Instructions for replies | Editable natural-language prefix | Structured-response behavior varies by model |
 | Instructions for Sharpen | Editable natural-language prefix | Revision quality varies by model and prompt |
 | Instructions for follow-up questions | Editable natural-language prefix | Conflict detection varies by model and prompt |
 
-The connection defaults are not exposed as user-facing technical controls. The native endpoint and `json_object` mode are documented by Mistral; account and model support still need verification.
+The connection defaults are not exposed as user-facing technical controls. The native endpoint and `json_object` mode are documented by Mistral; account and model support still need verification. For Mistral Large 4 model IDs, the Worker explicitly sends `reasoning_effort: "low"`; without it, Large 4 defaults to high reasoning and can consume the entire output budget before producing a visible answer. Other model IDs do not receive that parameter. Saved response budgets below 4000 and timeouts below 60 seconds are raised when settings load so existing browsers receive the fix too.
 
 Documentation checked on 2026-12-24:
 
@@ -94,6 +94,7 @@ Documentation checked on 2026-12-24:
 - [Cloudflare Workers static assets](https://developers.cloudflare.com/workers/static-assets/) — asset bindings and Worker routing.
 - [Mistral chat completions](https://docs.mistral.ai/inference/conversations/chat-completion) — native endpoint and `mistral-large-latest` examples.
 - [Mistral JSON mode](https://docs.mistral.ai/inference/conversations/structured-output/json-mode) — `response_format: {"type": "json_object"}` and stringified JSON content.
+- [Mistral reasoning](https://docs.mistral.ai/inference/conversations/reasoning) — Large 4 supports `low`, `medium`, and `high`; omitting the setting uses `high`, and thinking chunks share the completion budget with final text.
 
 ## Local persistence and privacy
 
