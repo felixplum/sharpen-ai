@@ -48,6 +48,11 @@ test('saved settings from the broken default receive enough room and time', () =
   assert.equal(DEFAULT_SETTINGS.timeoutMs, 90000);
 });
 
+test('Sharpen errors are escaped and shown inline with their specific reason', () => {
+  assert.match(app, /errorState\.message/);
+  assert.match(app, /escapeHtml\(sharpenError\)/);
+});
+
 test('browser code never handles authorization headers or API keys', () => {
   assert.doesNotMatch(app, /Authorization|MISTRAL_API_KEY|apiKey/);
   assert.doesNotMatch(core, /Authorization|MISTRAL_API_KEY|apiKey/);

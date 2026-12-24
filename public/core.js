@@ -13,7 +13,7 @@ export const DEFAULT_SETTINGS = {
 };
 
 const REPLY_FORMAT = `Return only a JSON object with {"blocks":[...],"questions":[...]}. Each block is {"kind":"sentence"|"bullet"|"heading","text":string,"group":number|null,"confidence":number,"dependencies":string[]}. For prose, use one sentence per block and give sentences in the same paragraph the same group number. For a list, use one bullet per block and a null group. Use headings sparingly. Dependencies are the people, facts, claims, or earlier block ids needed to edit the text later. Confidence is from 0 to 1 and is only used to find statements that may need checking. Questions are optional and use {"blockIndex":number,"question":string,"affectedBlockIndices":number[],"check":boolean}. Set check to true when you should verify the claim rather than ask the user. Do not return ids, statuses, titles, summaries, or chat prose outside the JSON object. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.`;
-const SHARPEN_FORMAT = `Return only a JSON object with {"edits":[...],"additions":[...],"questions":[...]}. Edits use {"blockId":string,"noteId":string,"reason":string,"text"?:string,"kind"?:"sentence"|"bullet"|"heading","group"?:number|null,"confidence"?:number,"dependencies"?:string[]}. Additions use {"noteId":string,"reason":string,"text":string,"kind":"sentence"|"bullet"|"heading","group":number|null,"confidence":number,"dependencies":string[],"replacesRemovedId"?:string,"resurrectionReason"?:string}. Questions use {"blockId":string,"question":string,"affectedBlockIds":string[],"check":boolean}. Edit only editableBlocks. Never edit protectedBlocks or removed blocks. Never change status. Do not return unsupplied blocks. Every reason must explain the connection between the note and the change. Add blocks only when additionsAllowed is true. If an addition overlaps removedRegister, omit it or provide replacesRemovedId and resurrectionReason. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.`;
+const SHARPEN_FORMAT = `Return only a JSON object with {"edits":[...],"additions":[...],"questions":[...]}. Edits use {"blockId":string,"noteId":string,"reason":string,"text"?:string,"kind"?:"sentence"|"bullet"|"heading","group"?:number|null,"confidence"?:number,"dependencies"?:string[]}. Additions use {"noteId":string,"reason":string,"text":string,"kind":"sentence"|"bullet"|"heading","group":number|null,"confidence":number,"dependencies":string[],"replacesRemovedId"?:string,"resurrectionReason"?:string}. Questions use {"blockId":string,"question":string,"affectedBlockIds":string[],"check":boolean}. Edit only editableBlocks. Never edit protectedBlocks or removed blocks. Never change status. Do not return unsupplied blocks. Every reason must explain the connection between the note and the change. Add blocks only when additionsAllowed is true. If an addition overlaps removedRegister, omit it or provide replacesRemovedId and resurrectionReason. When replacementRequests is non-empty, create at least minimumAdditions completely new additions for every entry using its noteId and kind. Return each new item as a separate addition of the requested kind. Every addition must satisfy all constraints expressed in the entry's instruction and contain the finished substitute item itself, not instructions to search, a question, or commentary about the task. Never edit the criticized block, merely negate or append the criticism, discuss or defend the original, or propose the same item again. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.`;
 const FOLLOWUP_FORMAT = 'Return only a JSON object with {"answer":string,"conflicts":[{"noteId":string,"note":string}]}. Do not rewrite the reply. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.';
 const BLOCK_KINDS = new Set(['sentence', 'bullet', 'heading']);
 let fallbackCounter = 0;
@@ -203,10 +203,12 @@ export function classifyNote(text) {
   const structure = /\b(split into|make this|make it|turn this|convert this|table|timeline|hierarchy|chapters|bullet|prose|structure)\b/.test(value);
   const direction = /\b(more|less|similar|like this|expand|shorter|longer|focus|prefer|instead|add|delete)\b/.test(value);
   const positive = /\b(keep|exactly right|this is right|good choice|yes,? this|more like this)\b/.test(value);
-  const negative = /\b(remove|delete|skip|reject|not relevant|this is wrong|wrong item|no thanks|bad fit)\b/.test(value);
+  const removal = /\b(remove|delete|skip|reject|no thanks)\b/.test(value);
+  const negative = removal || /\b(not relevant|this is wrong|wrong item|bad fit|too pop-?sci)\b|\bis (bad|poor|awful|terrible|useless|irrelevant|not good)\b/.test(value);
+  const critique = negative && !removal;
   if (correction) types.add('correction');
   if (structure) types.add('structure');
-  if (direction) types.add('direction');
+  if ((direction && !removal) || critique) types.add('direction');
   if (positive || negative) types.add('evaluation');
   if (positive) verdict = 'positive';
   if (negative && !correction) verdict = 'negative';
@@ -300,6 +302,18 @@ export function computeClosure(answer, notes) {
   return { blockIds: [...blockIds], additionAllowed, escalationBlockIds: [...escalationBlockIds], undecided };
 }
 
+function getReplacementRequests(notes, answer) {
+  return notes.flatMap(note => {
+    const classification = classifyNote(note.text);
+    const types = note.types?.length ? note.types : classification.types;
+    const verdict = note.verdict || classification.verdict;
+    if (verdict !== 'negative' || !types.includes('direction')) return [];
+    const blockIds = [...(note.blockIds || [])];
+    const kind = answer?.blocks.find(block => block.id === blockIds[0])?.kind || null;
+    return [{ noteId: note.id, blockIds, instruction: note.text, kind, minimumAdditions: 1 }];
+  });
+}
+
 export function createSharpenContext(answer, notes, closure) {
   const verdictTargetIds = new Set(notes.filter(note => (note.types || []).includes('evaluation')).flatMap(note => note.blockIds || []));
   const closureBlocks = closure.blockIds.map(blockId => answer.blocks.find(block => block.id === blockId)).filter(Boolean);
@@ -310,6 +324,7 @@ export function createSharpenContext(answer, notes, closure) {
     notes: clone(notes),
     removedRegister: clone(answer.removedRegister),
     additionsAllowed: closure.additionAllowed,
+    replacementRequests: getReplacementRequests(notes, answer),
     closureBlockIds: [...closure.blockIds]
   };
 }
@@ -350,6 +365,24 @@ export function createSharpenMessages(settings, context) {
   return [
     { role: 'system', content: `${settings.sharpenPrompt}\n\n${SHARPEN_FORMAT}` },
     { role: 'user', content: JSON.stringify(context) }
+  ];
+}
+
+export function createReplacementValidationMessages(answer, context, result) {
+  const requests = context.replacementRequests.map(request => ({
+    ...request,
+    originalItems: request.blockIds.map(blockId => answer.blocks.find(block => block.id === blockId)?.text).filter(Boolean)
+  }));
+  const requestNoteIds = new Set(requests.map(request => request.noteId));
+  const additions = result.changes.filter(change => change.changeType === 'addition' && requestNoteIds.has(change.noteId)).map(change => ({
+    noteId: change.noteId,
+    kind: change.after.kind,
+    text: change.after.text,
+    reason: change.reason
+  }));
+  return [
+    { role: 'system', content: 'Return only a JSON object with {"satisfied":boolean,"reason":string}. You are a strict validator, not an assistant answering the note. Default to satisfied=false. A candidate is valid only when it is finished content that can be inserted directly as a genuinely new item and satisfies every constraint in its note in any domain. Automatically reject search instructions, questions, meta-commentary, repeated notes, rewrites, and anything that discusses, explains, defends, evaluates, or compares the original instead of supplying a substitute. Set satisfied=true only when every request has enough valid additions of the requested kind; if uncertain, set it to false.' },
+    { role: 'user', content: JSON.stringify({ requests, additions }) }
   ];
 }
 
@@ -535,11 +568,15 @@ export function applySharpenResponse(answer, notes, response, closure, options =
   }
   const additions = response.additions || [];
   if (additions.length > 50) throw new Error('Too many additions.');
+  const replacementRequests = getReplacementRequests(notes, answer);
+  const replacementNoteIds = new Set(replacementRequests.map(request => request.noteId));
   let blockedResurrections = 0;
   for (const addition of additions) {
     if (!closure.additionAllowed) throw new Error('New text was not requested.');
     if (!noteIds.has(addition.noteId)) throw new Error('An addition has no valid note.');
     if (!cleanText(addition.reason) || !cleanText(addition.text)) throw new Error('An addition is missing text or a reason.');
+    const note = answer.notes.find(candidate => candidate.id === addition.noteId);
+    if (replacementNoteIds.has(addition.noteId) && note && overlapScore(note.text, addition.text) >= 0.8) throw new Error('A replacement merely repeats the note instead of providing a new item.');
     const kind = BLOCK_KINDS.has(addition.kind) ? addition.kind : 'sentence';
     const overlap = removedOverlap(after, addition);
     if (overlap) {
@@ -564,8 +601,11 @@ export function applySharpenResponse(answer, notes, response, closure, options =
     };
     block.history.push({ step: after.step, createdAt: now, ...snapshotBlock(block), causes: block.provenance.causes, reason: cleanText(addition.reason) });
     after.blocks.push(block);
-    const note = answer.notes.find(candidate => candidate.id === addition.noteId);
     changes.push({ noteId: addition.noteId, noteText: note?.text || 'Your note', blockId: block.id, changeType: overlap ? 'resurrection' : 'addition', before: null, after: snapshotBlock(block), reason: overlap ? cleanText(addition.resurrectionReason) : cleanText(addition.reason) });
+  }
+  for (const request of replacementRequests) {
+    const replacements = changes.filter(change => change.noteId === request.noteId && change.changeType === 'addition' && (!request.kind || change.after.kind === request.kind));
+    if (replacements.length < request.minimumAdditions) throw new Error(`No completely new replacement was returned for “${request.instruction}”.`);
   }
   if (Array.isArray(response.questions)) response.questions.slice(0, 30).forEach((question, index) => addQuestion(after, question, idFactory, index));
   addClosureQuestions(after, closure, notes, idFactory);

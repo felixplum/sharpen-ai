@@ -14,6 +14,7 @@ import {
   createFollowupContext,
   createFollowupMessages,
   createReplyMessages,
+  createReplacementValidationMessages,
   createSharpenContext,
   createSharpenMessages,
   createUserMessage,
@@ -193,10 +194,11 @@ function renderUserMessage(message) {
 function renderAnswer(answer) {
   const pendingCount = answer.notes.filter(note => note.status === 'pending').length;
   const changesOpen = openChanges.has(answer.id);
+  const sharpenError = errorState?.answerId === answer.id ? errorState.message || 'I couldn’t sharpen this reply.' : '';
   return `<article class="message answer" data-message-id="${escapeHtml(answer.id)}">
     <div class="answer-blocks">${renderBlocks(answer)}${renderNotes(answer, answer.notes.filter(note => !note.blockIds.length))}</div>
     <div class="answer-questions">${renderQuestions(answer)}</div>
-    ${errorState?.answerId === answer.id ? '<div class="answer-error">I couldn’t sharpen this reply. Your notes are still here. Select Sharpen to try again.</div>' : ''}
+    ${sharpenError ? `<div class="answer-error">${escapeHtml(sharpenError)} Your notes are still here.</div>` : ''}
     <div class="answer-actions">
       <button class="button outline sharpen-button" type="button" data-action="sharpen" data-message-id="${escapeHtml(answer.id)}">Sharpen${pendingCount ? ` <span class="note-count">${pendingCount}</span>` : ''}</button>
       <button class="button quiet" type="button" data-action="export" data-message-id="${escapeHtml(answer.id)}">Export</button>
@@ -454,6 +456,29 @@ async function generateReply(chatId, userMessageId) {
   }
 }
 
+export async function requestSharpenResult(settings, answer, notes, closure, context) {
+  const messages = createSharpenMessages(settings, context);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const data = await requestMistral(settings, messages);
+      const result = applySharpenResponse(answer, notes, parseJsonContent(extractMessageContent(data)), closure);
+      if (context.replacementRequests.length) {
+        const validationData = await requestMistral({ ...settings, temperature: 0, maxTokens: Math.min(settings.maxTokens, 2000) }, createReplacementValidationMessages(answer, context, result));
+        const validation = parseJsonContent(extractMessageContent(validationData));
+        if (validation.satisfied !== true) {
+          const reason = typeof validation.reason === 'string' && validation.reason.trim() ? validation.reason : 'The proposed items did not satisfy the note.';
+          throw new Error(`Replacement check failed: ${reason}`);
+        }
+      }
+      return result;
+    } catch (error) {
+      if (attempt === 1 || !context.replacementRequests.length) throw error;
+      const reason = error instanceof Error ? error.message : 'The response was invalid.';
+      messages.push({ role: 'user', content: `The previous response did not satisfy the replacement request: ${reason} Return only the JSON object with the requested number of separate new additions. Do not edit or propose the original block again. Each addition must contain the finished content of one new item of the requested kind and satisfy every constraint in the instruction; do not return search instructions, questions, or meta-commentary.` });
+    }
+  }
+}
+
 async function sharpen(answerId) {
   const chat = activeChat();
   const answer = findAnswer(answerId, chat);
@@ -486,8 +511,7 @@ async function sharpen(answerId) {
   setBusy(true, 'sharpen');
   render();
   try {
-    const data = await requestMistral(settings, createSharpenMessages(settings, context));
-    const result = applySharpenResponse(answer, pending, parseJsonContent(extractMessageContent(data)), closure);
+    const result = await requestSharpenResult(settings, answer, pending, closure, context);
     replaceAnswer(chat, result.answer);
     state.convergence[answer.id] = { emptyStreak: closure.blockIds.length === 0 && !closure.additionAllowed ? convergenceFor(answer.id).emptyStreak + 1 : 0 };
     state.lastChanges = { messageId: answer.id, step: result.answer.step };
@@ -497,8 +521,9 @@ async function sharpen(answerId) {
     render();
     toast(result.changes.length ? 'Reply sharpened.' : 'Nothing needed to change.');
   } catch (error) {
-    errorState = { answerId: answer.id };
-    showNotice(error instanceof Error ? `${error.message} Your notes are still here.` : 'I couldn’t sharpen this reply. Your notes are still here. Try again.');
+    const message = error instanceof Error ? error.message : 'I couldn’t sharpen this reply.';
+    errorState = { answerId: answer.id, message };
+    showNotice(`${message} Your notes are still here.`);
     render();
   } finally {
     setBusy(false);

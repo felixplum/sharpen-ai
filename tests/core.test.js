@@ -318,6 +318,83 @@ test('note classification preserves corrections and overlapping meanings', () =>
   assert.deepEqual(classifyNote('More like this'), { types: ['direction', 'evaluation'], verdict: 'positive' });
 });
 
+test('negative critiques request replacements in any domain', () => {
+  for (const text of [
+    'This has only a 3.6 rating on Goodreads, which is bad!',
+    'This hotel is bad!',
+    'This proof is bad!'
+  ]) {
+    assert.deepEqual(classifyNote(text), { types: ['direction', 'evaluation'], verdict: 'negative' });
+  }
+});
+
+test('a generic critique rejects the original and accepts a new item', () => {
+  const { answer, opts } = fixture();
+  const text = 'This explanation is bad!';
+  const classification = classifyNote(text);
+  const note = annotate(answer, 'critique-1', text, [answer.blocks[0].id], classification.types, classification.verdict);
+  const closure = computeClosure(answer, [note]);
+  const context = createSharpenContext(answer, [note], closure);
+  assert.equal(closure.additionAllowed, true);
+  assert.equal(context.editableBlocks.length, 0);
+  assert.equal(context.protectedBlocks.length, 1);
+  assert.deepEqual(context.replacementRequests, [{ noteId: note.id, blockIds: [answer.blocks[0].id], instruction: text, kind: 'sentence', minimumAdditions: 1 }]);
+  const result = applySharpenResponse(answer, [note], {
+    edits: [],
+    additions: [{ noteId: note.id, reason: 'A new item addresses the critique.', text: 'Chlorophyll absorbs photons.', kind: 'sentence', group: 0, confidence: 0.9, dependencies: [] }]
+  }, closure, opts);
+  assert.equal(result.answer.blocks[0].status, 'rejected');
+  assert.equal(result.answer.blocks.length, 5);
+  assert.equal(result.answer.blocks[4].text, 'Chlorophyll absorbs photons.');
+  assert.equal(result.answer.notes[0].status, 'applied');
+});
+
+test('rewriting a criticized item instead of replacing it fails atomically', () => {
+  const { answer, opts } = fixture();
+  const text = 'This explanation is bad!';
+  const classification = classifyNote(text);
+  const note = annotate(answer, 'critique-1', text, [answer.blocks[0].id], classification.types, classification.verdict);
+  const closure = computeClosure(answer, [note]);
+  const before = JSON.stringify(answer);
+  assert.throws(() => applySharpenResponse(answer, [note], {
+    edits: [{ blockId: answer.blocks[0].id, noteId: note.id, reason: 'Incorrectly rewriting instead of replacing.', text: 'A rewritten version of the same item.' }],
+    additions: []
+  }, closure, opts), /No completely new replacement/);
+  assert.equal(JSON.stringify(answer), before);
+});
+
+test('a replacement cannot merely repeat the annotation', () => {
+  const { answer, opts } = fixture();
+  const text = 'This explanation is bad!';
+  const classification = classifyNote(text);
+  const note = annotate(answer, 'critique-1', text, [answer.blocks[0].id], classification.types, classification.verdict);
+  const closure = computeClosure(answer, [note]);
+  const before = JSON.stringify(answer);
+  assert.throws(() => applySharpenResponse(answer, [note], {
+    edits: [],
+    additions: [{ noteId: note.id, reason: 'Incorrectly repeats the note.', text, kind: 'sentence', group: 0, confidence: 0.9, dependencies: [] }]
+  }, closure, opts), /merely repeats the note/);
+  assert.equal(JSON.stringify(answer), before);
+});
+
+test('explicit removal does not request a replacement', () => {
+  const { answer, opts } = fixture();
+  const classification = classifyNote('Remove this');
+  assert.deepEqual(classification, { types: ['evaluation'], verdict: 'negative' });
+  const note = annotate(answer, 'remove-1', 'Remove this', [answer.blocks[2].id], classification.types, classification.verdict);
+  const closure = computeClosure(answer, [note]);
+  const context = createSharpenContext(answer, [note], closure);
+  assert.equal(closure.additionAllowed, false);
+  assert.deepEqual(context.replacementRequests, []);
+  const result = applyEmptyRefinement(answer, [note], closure, opts);
+  assert.equal(result.answer.blocks[2].status, 'rejected');
+  assert.equal(result.answer.blocks.length, 4);
+});
+
+test('pop-sci criticism uses the generic replacement path', () => {
+  assert.deepEqual(classifyNote('Too pop-sci'), { types: ['direction', 'evaluation'], verdict: 'negative' });
+});
+
 test('chat export contains ordinary messages, notes, follow-ups, and questions', () => {
   const opts = options();
   const chat = createChat('Explain photosynthesis', opts);
