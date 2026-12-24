@@ -55,5 +55,6 @@ test('Workers Builds configuration matches the dashboard and contains no secret'
   assert.equal(config.assets.directory, './public');
   assert.equal(config.assets.binding, 'ASSETS');
   assert.equal(config.assets.run_worker_first, true);
+  assert.deepEqual(config.previews, {});
   assert.equal(JSON.stringify(config).includes('MISTRAL_API_KEY'), false);
 });

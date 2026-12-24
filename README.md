@@ -41,7 +41,7 @@ package.json              Test commands; no runtime dependencies
 The repository is configured for the existing **Worker with static assets**, not for a Pages Functions project. No manual upload or dashboard build edits are required.
 
 1. Keep the `name` in `wrangler.jsonc` exactly equal to the dashboard project name. The included value is `sharpen-ai`. Workers Builds rejects a mismatch, so update this one field if the project is renamed.
-2. Push to the connected branch. The automatic deployment runs Wrangler, bundles `worker/index.js`, and serves `public/` through the `ASSETS` binding.
+2. Push to the connected branch. The automatic deployment runs Wrangler, bundles `worker/index.js`, and serves `public/` through the `ASSETS` binding. The top-level `"previews": {}` block is required by `npx wrangler preview`; assets and compatibility settings remain at the top level.
 3. After the Worker exists, open **Settings → Variables and Secrets** and add `MISTRAL_API_KEY` as a **Worker runtime secret**. For previews, configure the preview’s runtime settings separately. Do not put the key in `wrangler.jsonc` or source control.
 4. Push or redeploy so the runtime secret takes effect.
 5. Verify the API route without using a key:
