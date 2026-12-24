@@ -26,64 +26,52 @@ public/
   app.js                  Chat controller, selection, and local persistence
   core.js                 Generic messages, notes, scoped revision, and export
   mistral.js              Same-origin browser client
+worker/
+  index.js                Worker entry point: API route plus static-asset fallback
 functions/
-  api/mistral.js          Cloudflare Pages Function and credential boundary
+  api/mistral.js          Shared proxy handlers and credential boundary
+wrangler.jsonc            Workers Builds configuration; no secrets
 tests/                    Node built-in test suites
 .github/workflows/ci.yml  Syntax and regression checks
 package.json              Test commands; no runtime dependencies
 ```
 
-## Deploy to Cloudflare Pages
+## Deploy with Workers Builds
 
-1. Create a Cloudflare Pages project connected to this GitHub repository.
-2. Use no framework preset and leave the build command empty.
-3. Set the build output directory to `public`.
-4. Keep `functions/` at the repository root. Cloudflare publishes `functions/api/mistral.js` as `/api/mistral`.
-5. In **Settings → Environment variables**, add `MISTRAL_API_KEY` as a secret for the relevant production and preview environments.
-6. Optionally set:
-   - `MISTRAL_API_URL`: upstream chat-completions URL. The default is `https://api.mistral.ai/v1/chat/completions`.
-   - `MISTRAL_TIMEOUT_MS`: upstream timeout from 1000 to 25000 ms. The default is 25000 ms.
-7. Deploy and review the app’s plain-language **Settings** before sending a message.
+The repository is configured for the existing **Worker with static assets**, not for a Pages Functions project. No manual upload or dashboard build edits are required.
 
-### If Pages says the project has only static assets
-
-Dashboard drag-and-drop does not compile a `functions/` folder. An existing Direct Upload project can still be redeployed with Functions through Wrangler; it does not need to be recreated. Direct Upload projects cannot switch to Git integration later, but they can switch between dashboard and Wrangler deployments.
-
-From the **repository root**, on the branch you want to deploy, run:
+1. Keep the `name` in `wrangler.jsonc` exactly equal to the dashboard project name. The included value is `sharpen-ai`. Workers Builds rejects a mismatch, so update this one field if the project is renamed.
+2. Push to the connected branch. The automatic deployment runs Wrangler, bundles `worker/index.js`, and serves `public/` through the `ASSETS` binding.
+3. After the Worker exists, open **Settings → Variables and Secrets** and add `MISTRAL_API_KEY` as a **Worker runtime secret**. For previews, configure the preview’s runtime settings separately. Do not put the key in `wrangler.jsonc` or source control.
+4. Push or redeploy so the runtime secret takes effect.
+5. Verify the API route without using a key:
 
 ```bash
-npx wrangler login
-npx wrangler pages project list
-npx wrangler pages deploy public --project-name YOUR_PROJECT --branch YOUR_BRANCH
+curl -i https://YOUR_WORKERS_DEV_URL/api/mistral
 ```
 
-Replace `YOUR_PROJECT` with the existing Pages project name and `YOUR_BRANCH` with the branch containing the code you want live, often `main`. Running from the repository root is essential: Wrangler uploads the root `functions/` directory alongside `public/`.
+The expected response is HTTP 405 with `{"error":"Use POST for Mistral requests."}`. A static 404 means the Worker entry point was not deployed.
 
-After that deployment:
+**Build variables and runtime variables are different.** Adding a build variable alone does not make `env.MISTRAL_API_KEY` available to the Worker. The key must be configured as a runtime secret for the deployed Worker or preview.
 
-1. Open **Settings → Variables and Secrets** and add `MISTRAL_API_KEY` as a secret for the same production or preview environment. Do not put the key in `wrangler.toml` or source control.
-2. Redeploy so the new variable takes effect.
-3. Verify the Function route without using a key:
+Optional runtime settings:
 
-```bash
-curl -i https://YOUR_DEPLOYMENT_URL/api/mistral
-```
+- `MISTRAL_API_URL`: upstream chat-completions URL. The default is `https://api.mistral.ai/v1/chat/completions`.
+- `MISTRAL_TIMEOUT_MS`: upstream timeout from 1000 to 25000 ms. The default is 25000 ms.
 
-The expected response is HTTP 405 with `{"error":"Use POST for Mistral requests."}`. An HTML page or a static 404 means the Function was not included in that deployment.
-
-The browser never receives or stores the API key. Chat state is never written to the Pages Function or a database.
+The browser never receives or stores the API key. Chat state is never written to the Worker or a database.
 
 **Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota.
 
 ## Local preview
 
-Serve `public/` with a loopback-only static server:
+From the repository root:
 
 ```bash
-python3 -m http.server 8080 --bind 127.0.0.1 --directory public
+npx wrangler dev --ip 127.0.0.1 --port 8788
 ```
 
-The interface loads without installation, but replies require the Pages Function and `MISTRAL_API_KEY`. If Wrangler is installed, `wrangler pages dev public` provides the local Functions runtime.
+This serves the Worker and static assets on loopback only. Real Mistral requests additionally require a locally configured runtime key; never commit that key or place it in `wrangler.jsonc`.
 
 ## Settings and uncertainty
 
@@ -102,7 +90,8 @@ The connection defaults are not exposed as user-facing technical controls. The n
 
 Documentation checked on 2026-12-24:
 
-- [Cloudflare Pages Functions: get started](https://developers.cloudflare.com/pages/functions/get-started/) — `/functions` belongs at the Pages project root, not the static root; direct dashboard upload does not support Functions.
+- [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) — automatic Git builds, project-name matching, and preview behavior.
+- [Cloudflare Workers static assets](https://developers.cloudflare.com/workers/static-assets/) — asset bindings and Worker routing.
 - [Mistral chat completions](https://docs.mistral.ai/inference/conversations/chat-completion) — native endpoint and `mistral-large-latest` examples.
 - [Mistral JSON mode](https://docs.mistral.ai/inference/conversations/structured-output/json-mode) — `response_format: {"type": "json_object"}` and stringified JSON content.
 
@@ -129,9 +118,10 @@ Documentation checked on 2026-12-24:
 ```bash
 npm run check
 npm test
+npx wrangler deploy --dry-run
 ```
 
-The suites cover generic prose and bullets, normal chat context, selection routing, inline notes, idempotence, conservation, atomic scope failures, kept-text escalation, removed-text restoration, follow-up isolation, exports, proxy validation, credential non-disclosure, and checks that the user-facing shell avoids implementation jargon and forced response shapes. CI runs both commands on pushes and pull requests.
+The suites cover generic prose and bullets, normal chat context, selection routing, inline notes, idempotence, conservation, atomic scope failures, kept-text escalation, removed-text restoration, follow-up isolation, exports, Worker routing, static-asset fallback, proxy validation, credential non-disclosure, and checks that the user-facing shell avoids implementation jargon and forced response shapes. CI runs the Node checks on pushes and pull requests.
 
 Proxy tests mock the upstream fetch. Real-browser interaction and live Mistral behavior still require a deployed smoke test with the chosen model and instructions.
 
