@@ -63,17 +63,18 @@ test('Workers Builds configuration matches the dashboard and contains no secret'
   assert.equal(JSON.stringify(config).includes('MISTRAL_API_KEY'), false);
 });
 
-test('element drag selection preserves the context menu and keeps the input open', () => {
-  assert.match(app, /handleSelectionPointerDown/);
-  assert.match(app, /handleSelectionPointerMove/);
-  assert.match(app, /finishSelectionDrag/);
+test('left rail buttons select units and keep the input open', () => {
+  assert.match(app, /renderSelectionRails\(document\.querySelector/);
+  assert.match(app, /rail\.dataset\.action = 'select-unit'/);
+  assert.match(app, /action === 'select-unit'/);
   assert.match(app, /handleSelectionOutsidePointerDown/);
   assert.match(app, /addEventListener\('contextmenu'/);
   assert.match(app, /window\.addEventListener\('scroll', repositionSelectionPopover/);
   assert.match(app, /popover\.contains\(document\.activeElement\)/);
-  assert.match(app, /suppressSelectionClick && !event\.target\.closest\('#selection-form'\)/);
-  assert.match(styles, /touch-action:\s*pan-y pinch-zoom/);
-  assert.doesNotMatch(app, /selectionchange|annotationMode|toggleAnnotation|dragState/);
+  assert.match(app, /focus\(\{ preventScroll: true \}\)/);
+  assert.match(styles, /\.selection-rail\s*\{/);
+  assert.match(styles, /\.selection-rail::before/);
+  assert.doesNotMatch(app, /selectionchange|annotationMode|toggleAnnotation|dragSelection|handleSelectionPointer|finishSelectionDrag|shouldStartElementDrag|suppressSelectionClick/);
   assert.doesNotMatch(app, /window\.addEventListener\('scroll', hideSelectionPopover/);
   assert.doesNotMatch(html, /selection-bar|toggle-annotation|data-preset|Done annotating/);
   assert.doesNotMatch(app, /contextmenu[\s\S]{0,180}preventDefault/);
@@ -117,22 +118,25 @@ test('the composer has a compact empty height and resets after sending', () => {
 
 test('element selection sends the surrounding element as explicit context', () => {
   assert.match(app, /export function selectionContextForUnits/);
-  assert.match(app, /selectionContextForUnits\(drag\.content/);
+  assert.match(app, /selectionContextForUnits\(content, \[unit\]\)/);
   assert.match(app, /pendingSelection = selection/);
   assert.match(core, /surroundingText: cleanText\(context\.surroundingText\)/);
 });
 
-test('proactive clarifying questions return as open toggleable threads', () => {
-  assert.match(app, /requestClarifyingQuestions/);
-  assert.match(app, /refreshClarifyingQuestions/);
+test('replies and clarifying questions arrive together in one validated response', () => {
+  assert.match(app, /parseGeneratedResponse/);
+  assert.match(app, /createReplyMessages\(settings, chat\.request\.text\), \{ json: true \}/);
+  assert.match(app, /existingQuestions: questionContext/);
   assert.match(app, /addClarifyingQuestions/);
   assert.match(app, /answerClarifyingQuestion/);
   assert.match(app, /open-question/);
-  assert.match(core, /export function createClarifyingQuestionMessages/);
-  assert.match(core, /export function parseClarifyingQuestions/);
+  assert.match(core, /export function parseGeneratedResponse/);
+  assert.match(core, /"reply":string,"questions"/);
   assert.match(core, /slice\(0, 10\)/);
   assert.match(app, /open\.slice\(0, 3\)/);
   assert.match(app, /open\.slice\(3\)/);
   assert.match(styles, /\.thread-marker\.open-question/);
   assert.match(styles, /\.question-more\s*\{/);
+  assert.doesNotMatch(app, /requestClarifyingQuestions|refreshClarifyingQuestions|createClarifyingQuestionMessages/);
+  assert.doesNotMatch(core, /createClarifyingQuestionMessages/);
 });

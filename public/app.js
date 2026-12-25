@@ -10,14 +10,13 @@ import {
   clarificationContext,
   createArtifact,
   createChat,
-  createClarifyingQuestionMessages,
   createIntentMessages,
   createQuestionMessages,
   createReplyMessages,
   createRevisionMessages,
   exportChatMarkdown,
   isValidChat,
-  parseClarifyingQuestions,
+  parseGeneratedResponse,
   parseIntent,
   questionContext,
   removeThread
@@ -86,9 +85,6 @@ let errorState = null;
 let historyView = null;
 let openThreads = new Set();
 let pendingSelection = null;
-let dragSelection = null;
-let suppressSelectionClick = false;
-let selectionClickTimer = null;
 let toastTimer = null;
 
 const byId = id => document.getElementById(id);
@@ -136,9 +132,10 @@ function setBusy(value, kind = null) {
   byId('selection-submit').disabled = value;
   byId('selection-input').disabled = value;
   document.querySelectorAll('.thread-form textarea, .thread-form button').forEach(field => { field.disabled = value; });
+  document.querySelectorAll('.selection-rail').forEach(button => { button.disabled = value; });
   const typing = byId('typing-indicator');
   typing.hidden = !value;
-  typing.textContent = kind === 'question' ? 'Answering…' : kind === 'revision' ? 'Revising…' : kind === 'clarifications' ? 'Finding useful questions…' : 'Thinking…';
+  typing.textContent = kind === 'question' ? 'Answering…' : kind === 'revision' ? 'Revising…' : 'Thinking…';
 }
 
 function resetComposerHeight() {
@@ -160,6 +157,7 @@ function render(scrollToEnd = false) {
     byId('chat-title').textContent = chat.title;
     byId('message-list').innerHTML = `${renderRequest(chat)}${chat.artifact ? renderArtifact(chat) : renderWaiting(chat)}`;
     placeThreads(chat);
+    renderSelectionRails(document.querySelector('.artifact-content'));
   } else {
     byId('message-list').innerHTML = '';
   }
@@ -225,10 +223,22 @@ export function selectionContextForUnits(content, units) {
   };
 }
 
-export function shouldStartElementDrag(pointerType, deltaX, deltaY) {
-  if (Math.hypot(deltaX, deltaY) < 10) return false;
-  if (pointerType === 'mouse') return true;
-  return Math.abs(deltaX) > Math.abs(deltaY) * 1.2;
+export function selectionRailUnits(content) {
+  return [...content.querySelectorAll('[data-selection-unit]')].filter(unit => !unit.closest('.thread-attachment'));
+}
+
+export function renderSelectionRails(content) {
+  if (!content) return;
+  for (const unit of selectionRailUnits(content)) {
+    const kind = unit.dataset.selectionUnit || 'text';
+    const rail = document.createElement('button');
+    rail.type = 'button';
+    rail.className = 'selection-rail';
+    rail.dataset.action = 'select-unit';
+    rail.setAttribute('aria-label', `Select ${kind}`);
+    rail.title = `Select ${kind}`;
+    unit.prepend(rail);
+  }
 }
 
 function findThreadAnchor(content, quote) {
@@ -381,7 +391,7 @@ function moveHistory(offset) {
 }
 
 function clearSelectionHighlights() {
-  document.querySelectorAll('.selection-drag-active, .selection-active').forEach(element => element.classList.remove('selection-drag-active', 'selection-active'));
+  document.querySelectorAll('.selection-active').forEach(element => element.classList.remove('selection-active'));
 }
 
 function hideSelectionPopover() {
@@ -420,78 +430,7 @@ function openSelectionPopover(selection) {
   const popover = byId('selection-form');
   popover.hidden = false;
   positionSelectionPopover(selection.anchor.getBoundingClientRect());
-}
-
-function selectionUnit(target) {
-  const element = target?.nodeType === 1 ? target : target?.parentElement;
-  const unit = element?.closest('[data-selection-unit]');
-  return unit?.closest('.thread-attachment') ? null : unit || null;
-}
-
-function clearDragHighlight(content) {
-  content.querySelectorAll('.selection-drag-active').forEach(element => element.classList.remove('selection-drag-active'));
-}
-
-function addDragUnit(drag, unit) {
-  if (!unit || !drag.content.contains(unit)) return;
-  for (const existing of [...drag.units]) {
-    if (existing === unit || existing.contains(unit)) return;
-    if (unit.contains(existing)) drag.units.delete(existing);
-  }
-  drag.units.add(unit);
-}
-
-function updateDragHighlight(drag) {
-  clearDragHighlight(drag.content);
-  for (const unit of drag.units) unit.classList.add('selection-drag-active');
-}
-
-function handleSelectionPointerDown(event) {
-  if (busy || event.button !== 0 || event.isPrimary === false) return;
-  if (event.target.closest?.('#selection-form, button, a, input, textarea, select, .thread-attachment')) return;
-  const content = event.target.closest?.('.artifact-content');
-  const unit = selectionUnit(event.target);
-  if (!content || !unit || !content.contains(unit)) return;
-  dragSelection = {
-    pointerId: event.pointerId,
-    pointerType: event.pointerType || 'mouse',
-    startX: event.clientX,
-    startY: event.clientY,
-    content,
-    units: new Set([unit]),
-    active: false
-  };
-}
-
-function handleSelectionPointerMove(event) {
-  if (!dragSelection || event.pointerId !== dragSelection.pointerId) return;
-  const deltaX = event.clientX - dragSelection.startX;
-  const deltaY = event.clientY - dragSelection.startY;
-  if (!dragSelection.active) {
-    if (!shouldStartElementDrag(dragSelection.pointerType, deltaX, deltaY)) return;
-    dragSelection.active = true;
-    dragSelection.content.classList.add('drag-selecting');
-    window.getSelection()?.removeAllRanges();
-  }
-  if (event.cancelable) event.preventDefault();
-  addDragUnit(dragSelection, selectionUnit(document.elementFromPoint(event.clientX, event.clientY)));
-  updateDragHighlight(dragSelection);
-}
-
-function finishSelectionDrag(event, cancelled) {
-  if (!dragSelection || event.pointerId !== dragSelection.pointerId) return;
-  const drag = dragSelection;
-  dragSelection = null;
-  drag.content.classList.remove('drag-selecting');
-  clearDragHighlight(drag.content);
-  if (cancelled || !drag.active) return;
-  if (event.cancelable) event.preventDefault();
-  const context = selectionContextForUnits(drag.content, [...drag.units]);
-  if (!context.quote || !context.anchor) return;
-  openSelectionPopover(context);
-  suppressSelectionClick = true;
-  clearTimeout(selectionClickTimer);
-  selectionClickTimer = setTimeout(() => { suppressSelectionClick = false; }, 350);
+  byId('selection-input').focus({ preventScroll: true });
 }
 
 function handleSelectionOutsidePointerDown(event) {
@@ -509,44 +448,6 @@ export async function classifyIntent(currentSettings, text, context = {}) {
   return parseIntent(extractMessageContent(data));
 }
 
-export async function requestClarifyingQuestions(currentSettings, context) {
-  const data = await requestMistral(currentSettings, createClarifyingQuestionMessages(currentSettings, context), {
-    json: true,
-    maxTokens: Math.min(currentSettings.maxTokens, 2000)
-  });
-  return parseClarifyingQuestions(extractMessageContent(data));
-}
-
-async function refreshClarifyingQuestions(chatId) {
-  const chat = state.chats.find(candidate => candidate.id === chatId);
-  if (!chat?.artifact || busy) return;
-  setBusy(true, 'clarifications');
-  render();
-  const before = new Set(chat.artifact.threads.map(thread => thread.id));
-  let revealThreadId = null;
-  try {
-    const questions = await requestClarifyingQuestions(settings, {
-      request: chat.request.text,
-      content: chat.artifact.content,
-      existingQuestions: questionContext(chat.artifact)
-    });
-    chat.artifact = addClarifyingQuestions(chat.artifact, questions);
-    const added = chat.artifact.threads.filter(thread => !before.has(thread.id));
-    if (added.length) {
-      openThreads.add(added[0].id);
-      revealThreadId = added[0].id;
-      chat.updatedAt = new Date().toISOString();
-      saveState();
-    }
-  } catch {
-    toast('Reply saved, but clarifying questions could not be generated.');
-  } finally {
-    setBusy(false);
-    render();
-    if (revealThreadId) requestAnimationFrame(() => document.querySelector(`.thread-attachment[data-thread-id="${revealThreadId}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
-  }
-}
-
 async function generateInitialArtifact(chatId) {
   const chat = state.chats.find(candidate => candidate.id === chatId);
   if (!chat || busy) return;
@@ -555,9 +456,19 @@ async function generateInitialArtifact(chatId) {
   clearNotice();
   render();
   let created = false;
+  let revealThreadId = null;
   try {
-    const data = await requestMistral(settings, createReplyMessages(settings, chat.request.text));
-    chat.artifact = createArtifact(extractMessageContent(data));
+    const data = await requestMistral(settings, createReplyMessages(settings, chat.request.text), { json: true });
+    const generated = parseGeneratedResponse(extractMessageContent(data));
+    const artifact = addClarifyingQuestions(createArtifact(generated.content), generated.questions);
+    const firstQuestion = artifact.threads.find(thread => thread.status === 'open');
+    chat.artifact = artifact;
+    if (firstQuestion) {
+      openThreads.add(firstQuestion.id);
+      revealThreadId = firstQuestion.id;
+    } else {
+      showNotice('The reply did not include clarifying questions. Your reply is ready.');
+    }
     chat.updatedAt = new Date().toISOString();
     saveState();
     created = true;
@@ -567,8 +478,8 @@ async function generateInitialArtifact(chatId) {
   } finally {
     setBusy(false);
     render(created);
+    if (revealThreadId) requestAnimationFrame(() => document.querySelector(`.thread-attachment[data-thread-id="${revealThreadId}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
   }
-  if (created) await refreshClarifyingQuestions(chatId);
 }
 
 async function sendInitialMessage(text) {
@@ -592,7 +503,6 @@ async function handleAnnotation(text, quote = '', threadId = null, surroundingTe
   clearNotice();
   render();
   let succeeded = false;
-  let revised = false;
   let revealThreadId = null;
   let revealArtifact = false;
   try {
@@ -622,11 +532,18 @@ async function handleAnnotation(text, quote = '', threadId = null, surroundingTe
         surroundingText: contextText,
         text,
         messages: thread?.messages,
-        clarifications: clarificationContext(chat.artifact)
-      }));
-      const content = extractMessageContent(data);
-      chat.artifact = applyRevision(chat.artifact, content, { threadId, quote, surroundingText: contextText, text });
-      revised = true;
+        clarifications: clarificationContext(chat.artifact),
+        existingQuestions: questionContext(chat.artifact)
+      }), { json: true });
+      const generated = parseGeneratedResponse(extractMessageContent(data));
+      const beforeQuestionIds = new Set(chat.artifact.threads.map(candidate => candidate.id));
+      chat.artifact = applyRevision(chat.artifact, generated.content, { threadId, quote, surroundingText: contextText, text });
+      chat.artifact = addClarifyingQuestions(chat.artifact, generated.questions);
+      const added = chat.artifact.threads.filter(candidate => !beforeQuestionIds.has(candidate.id));
+      if (added.length) {
+        openThreads.add(added[0].id);
+        revealThreadId = added[0].id;
+      }
       revealArtifact = !quote && !threadId;
     }
     chat.updatedAt = new Date().toISOString();
@@ -651,7 +568,6 @@ async function handleAnnotation(text, quote = '', threadId = null, surroundingTe
       requestAnimationFrame(() => document.querySelector('.artifact-content')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
     }
   }
-  if (succeeded && revised) await refreshClarifyingQuestions(chat.id);
   return succeeded;
 }
 
@@ -708,13 +624,6 @@ function fillSettingsForm(candidate = settings) {
 }
 
 function handleDocumentClick(event) {
-  if (suppressSelectionClick && !event.target.closest('#selection-form')) {
-    event.preventDefault();
-    event.stopPropagation();
-    suppressSelectionClick = false;
-    clearTimeout(selectionClickTimer);
-    return;
-  }
   const actionElement = event.target.closest('[data-action]');
   if (actionElement) {
     const action = actionElement.dataset.action;
@@ -758,7 +667,11 @@ function handleDocumentClick(event) {
       fillSettingsForm(DEFAULT_SETTINGS);
       toast('Starting points loaded. Save settings to apply them.');
     } else if (action === 'retry-initial' && chat) generateInitialArtifact(chat.id);
-    else if (action === 'toggle-thread') {
+    else if (action === 'select-unit') {
+      const content = actionElement.closest('.artifact-content');
+      const unit = actionElement.parentElement;
+      if (content && unit?.dataset.selectionUnit) openSelectionPopover(selectionContextForUnits(content, [unit]));
+    } else if (action === 'toggle-thread') {
       const threadId = actionElement.dataset.threadId;
       if (openThreads.has(threadId)) openThreads.delete(threadId);
       else openThreads.add(threadId);
@@ -806,10 +719,6 @@ function handleKeyDown(event) {
 function init() {
   document.addEventListener('click', handleDocumentClick);
   document.addEventListener('pointerdown', handleSelectionOutsidePointerDown, true);
-  document.addEventListener('pointerdown', handleSelectionPointerDown);
-  document.addEventListener('pointermove', handleSelectionPointerMove, { passive: false });
-  document.addEventListener('pointerup', event => finishSelectionDrag(event, false));
-  document.addEventListener('pointercancel', event => finishSelectionDrag(event, true));
   document.addEventListener('contextmenu', event => {
     if (event.target.closest('.artifact-content')) hideSelectionPopover();
   });

@@ -1,18 +1,18 @@
 # Sharpen
 
-Sharpen is a single-artifact writing interface. Ask for a reply, select any part of it with normal text selection, and either ask a question or suggest a change. Questions open small, toggleable note threads; feedback revises the one current reply in place.
+Sharpen is a single-artifact writing interface. Ask for a reply, use the thin rails on the left to select a sentence or element, and either ask a question or suggest a change. Questions open small, toggleable note threads; feedback revises the one current reply in place.
 
 There is no annotate mode, no ask/edit/remove mode selector, and no inline stack of superseded replies. Earlier versions are available only in the read-only history viewer.
 
 ## What the app does
 
 - Creates one living reply for each chat from the initial request
-- Uses drag selection snapped to sentences, paragraphs, bullets, tables, code, quotes, and headings; vertical touch movement scrolls, while horizontal drag selects
+- Provides thin, keyboard-accessible rail buttons on the left of sentences, paragraphs, bullets, tables, code, quotes, and headings; selection is a direct click or tap, never a scroll gesture
 - Keeps the floating comment field open through focus and scrolling until explicit dismissal
 - Leaves the native browser context menu, including copy, unchanged
 - Uses `mistral-5-nano` to classify each subsequent message as a question or feedback
 - Answers questions without changing the reply and keeps the conversation in a toggleable note thread
-- Generates and retains up to ten high-impact clarifying questions after replies and revisions; the three highest-impact open questions stay visible and the rest are collapsible
+- Includes up to ten high-impact clarifying questions in the same response as each reply or revision; the three highest-impact open questions stay visible and the rest are collapsible
 - Saves answers to proactive questions as soft preferences for the next revision without changing the current version
 - Places selection notes near the relevant passage and general notes at the top of the reply
 - Revises the complete reply in place when feedback is given, asking the model to stay as close as possible otherwise
@@ -23,16 +23,16 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 
 ## Interaction model
 
-1. The first message in a new chat creates the reply directly; there is no existing reply to classify against.
-2. After initial replies and successful revisions, the main model can generate up to ten non-duplicate, impact-ranked clarifying questions. The three highest-impact open questions stay visible as `?` markers; additional open questions sit in a collapsible “Show more” disclosure. The first new question opens automatically.
+1. The first message in a new chat makes one structured main-model call returning both `reply` and `questions`; there is no separate question-generation phase.
+2. The combined response is validated before rendering. It can retain up to ten non-duplicate, impact-ranked clarifying questions. The three highest-impact open questions stay visible as `?` markers; additional open questions sit in a collapsible “Show more” disclosure. The first new question opens automatically.
 3. Answering a proactive question saves a soft preference for the next revision. It does not change the reply or version and does not trigger a revision loop.
 4. Every later composer, selection, or note-thread message is classified by Mistral 5 Nano. The classifier returns only `{"intent":"question"}` or `{"intent":"feedback"}` using structured JSON output, temperature 0, and a 1024-token output budget.
 5. A question is answered by the configured main model using the original request, current reply, exact selection, complete surrounding element, and existing note conversation. The reply and its version number do not change.
-6. Feedback asks the configured main model for the complete revised reply in Markdown. The prompt explicitly requires structural and semantic closeness except where the feedback requires a change. Answered proactive questions are included as soft preferences.
+6. Feedback makes one structured main-model call returning the complete revised `reply` and any new `questions` together. The prompt explicitly requires structural and semantic closeness except where the feedback requires a change. Answered proactive questions are included as soft preferences.
 7. A successful revision replaces the current reply and moves the previous version into history. General feedback creates no inline note; selection feedback leaves a small note marker.
-8. If Nano returns invalid output or is unavailable, the app shows the error and preserves the user’s message. It never falls back to question-mark or keyword heuristics. Proactive-question failures leave the reply intact and show a non-blocking toast.
+8. If Nano returns invalid output or is unavailable, the app shows the error and preserves the user’s message. It never falls back to question-mark or keyword heuristics. A combined response missing its reply or questions list is rejected rather than silently dropping either part.
 
-Annotation drags snap to rendered selection units rather than pixel-perfect text ranges. Mouse drags can move in any direction; touch and pen require a predominantly horizontal drag, while vertical movement remains native scrolling and cancellation never opens the editor. Formatted paragraphs select as a whole so inline Markdown remains intact. The comment field dismisses only on outside pointer-down, Escape, the native context menu, or successful submit—not on focus, selection collapse, or scrolling.
+Each selectable unit has a thin vertical rail button on its left. Clicking, tapping, or keyboard-activating the rail selects that unit and opens the comment field; ordinary scrolling never selects anything. Formatted paragraphs select as a whole so inline Markdown remains intact. The comment field dismisses only on outside pointer-down, Escape, the native context menu, or successful submit—not on focus, selection collapse, or scrolling.
 
 Change requests phrased as questions, such as “Could you shorten this?”, are explicitly covered by the classifier prompt. Follow-up messages inside a note are classified again, so a thread can contain both discussion and feedback.
 
@@ -42,7 +42,7 @@ Change requests phrased as questions, such as “Could you shorten this?”, are
 public/
   index.html              Single-reply shell, floating selection field, and settings
   styles.css              Responsive light/dark reply, note, and composer UI
-  app.js                  Element drag selection, Nano routing, threads, history, and persistence
+  app.js                  Left-rail selection, Nano routing, threads, history, and persistence
   core.js                 Living-reply model, prompts, intent parsing, and export
   markdown.js             Safe Markdown parsing and rendering without runtime dependencies
   mistral.js              Same-origin browser client with per-call model overrides
@@ -62,13 +62,13 @@ package.json              Test commands; no runtime dependencies
 | --- | --- | --- |
 | Model name | Main model for replies, revisions, question answers, and proactive questions; defaults to `mistral-large-latest` | Account availability, context size, cost, and task fit |
 | Creativity | Sampling temperature for the main model | The right value for the selected model and task |
-| Response length | Maximum output tokens for the main model; defaults to 4000 | Reasoning and visible answers can share this budget |
+| Response length | Maximum output tokens for the main model; defaults to 4000 | Reasoning, the reply, and its questions share this budget |
 | Instructions for replies | Editable natural-language prefix for initial replies | Response behavior varies by model and prompt |
 | Instructions for revisions | Editable natural-language prefix for full-reply revisions | Revision quality and semantic drift vary by model and prompt |
 | Instructions for question answers | Editable natural-language prefix for note-thread answers | Answer quality and conflict handling vary by model and prompt |
 | Instructions for clarifying questions | Editable natural-language prefix for proactive question generation | Question relevance and frequency vary by model and prompt |
 
-Intent classification always uses `mistral-5-nano`, separately from the editable main model. Main-model replies are plain Markdown; JSON mode is used for Nano classification and the bounded proactive-question call. For Mistral Large 4 model IDs, the Worker explicitly sends `reasoning_effort: "low"` so reasoning does not consume the entire visible-answer budget. Saved response budgets below 4000 and timeouts below 60 seconds are raised when settings load.
+Intent classification always uses `mistral-5-nano`, separately from the editable main model. Initial replies and revisions use one structured JSON response containing a Markdown `reply` and a `questions` array; question answers remain plain Markdown. JSON mode is also used for Nano classification. For Mistral Large 4 model IDs, the Worker explicitly sends `reasoning_effort: "low"` so reasoning does not consume the entire visible-answer budget. Saved response budgets below 4000 and timeouts below 60 seconds are raised when settings load.
 
 Mistral documentation:
 
@@ -117,7 +117,7 @@ Optional runtime settings:
 - `MISTRAL_API_URL`: upstream chat-completions URL. The default is `https://api.mistral.ai/v1/chat/completions`.
 - `MISTRAL_TIMEOUT_MS`: upstream timeout from 1000 to 120000 ms. The default is 60000 ms.
 
-**Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota. Every classified message makes a Nano call followed by a main-model call; initial replies and revisions also make a proactive-question generation call.
+**Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota. Every classified message makes a Nano call followed by a main-model call. Initial replies and revisions each use one combined main-model call for the reply and its questions.
 
 Cloudflare documentation:
 
@@ -142,9 +142,9 @@ npm test
 npx wrangler deploy --dry-run
 ```
 
-The suites cover the living-reply model, version history, selection and general feedback, surrounding-element context, proactive question generation and answers, question threads and follow-ups, Nano request overrides, structured intent parsing without heuristic fallback, plain-Markdown main-model calls, safe user and assistant Markdown rendering, compact composer sizing, exports, storage validation, Worker routing, proxy validation, credential non-disclosure, scroll-safe element drag hooks, popover persistence, and the absence of the old annotate-mode controls.
+The suites cover the living-reply model, version history, rail selection and general feedback, surrounding-element context, combined reply-and-question validation, proactive question answers, question threads and follow-ups, Nano request overrides, structured intent parsing without heuristic fallback, safe user and assistant Markdown rendering, compact composer sizing, exports, storage validation, Worker routing, proxy validation, credential non-disclosure, popover persistence, and the absence of the old annotate-mode controls.
 
-Proxy, classifier, and question-generation tests mock upstream fetch. Real-browser mouse/touch selection, composer layout, note anchoring, and live Mistral behavior still require a deployed smoke test with the chosen main model and instructions.
+Proxy and classifier tests mock upstream fetch. Real-browser rail layout, touch interaction, composer layout, note anchoring, and live Mistral behavior still require a deployed smoke test with the chosen main model and instructions.
 
 ## License
 

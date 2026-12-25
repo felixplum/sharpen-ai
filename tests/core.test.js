@@ -12,7 +12,6 @@ import {
   clarificationContext,
   createArtifact,
   createChat,
-  createClarifyingQuestionMessages,
   createIntentMessages,
   createQuestionMessages,
   createReplyMessages,
@@ -20,6 +19,7 @@ import {
   exportChatMarkdown,
   isValidChat,
   parseClarifyingQuestions,
+  parseGeneratedResponse,
   parseIntent,
   questionContext,
   removeThread
@@ -126,9 +126,11 @@ test('a note can be deleted without touching the reply', () => {
   assert.throws(() => removeThread(removed, 'missing', options()), /Note not found/);
 });
 
-test('initial reply messages request complete Markdown for the original request', () => {
+test('initial reply messages request one combined Markdown reply and questions', () => {
   const messages = createReplyMessages(DEFAULT_SETTINGS, 'Explain this');
-  assert.match(messages[0].content, /complete reply in Markdown/);
+  assert.match(messages[0].content, /"reply":string,"questions"/);
+  assert.match(messages[0].content, /complete answer in Markdown/);
+  assert.match(messages[0].content, /Return 1 to 10 questions/);
   assert.deepEqual(JSON.parse(messages[1].content), { request: 'Explain this' });
 });
 
@@ -140,9 +142,12 @@ test('revision messages include the current reply, focus, feedback, and thread c
     surroundingText: 'The complete surrounding paragraph',
     text: 'Make this shorter',
     messages: [{ role: 'user', text: 'Earlier question', intent: 'question' }, { role: 'assistant', text: 'Earlier answer' }],
-    clarifications: [{ question: 'Which audience?', answer: 'Beginners', quote: '' }]
+    clarifications: [{ question: 'Which audience?', answer: 'Beginners', quote: '' }],
+    existingQuestions: [{ question: 'Already asked?', answer: '', quote: '' }]
   });
   assert.match(messages[0].content, /Stay as close as possible/);
+  assert.match(messages[0].content, /"reply":string,"questions"/);
+  assert.match(messages[0].content, /0 to 10 new, non-duplicate questions/);
   assert.match(messages[0].content, /not a diff/);
   const payload = JSON.parse(messages[1].content);
   assert.equal(payload.originalRequest, 'Original request');
@@ -152,6 +157,7 @@ test('revision messages include the current reply, focus, feedback, and thread c
   assert.equal(payload.feedback, 'Make this shorter');
   assert.equal(payload.conversation.length, 2);
   assert.equal(payload.clarifications[0].answer, 'Beginners');
+  assert.equal(payload.existingQuestions[0].question, 'Already asked?');
 });
 
 test('question messages answer without requesting a rewrite', () => {
@@ -226,17 +232,20 @@ test('answering a proactive question saves a soft preference without revising', 
   assert.throws(() => answerClarifyingQuestion(answered, threadId, 'Again', options()), /Question not found/);
 });
 
-test('clarifying question prompts and parsing enforce a ranked set capped at ten', () => {
-  const messages = createClarifyingQuestionMessages(DEFAULT_SETTINGS, {
-    request: 'Original request',
-    content: 'Current reply',
-    existingQuestions: [{ question: 'Already asked?', answer: '', quote: '' }]
-  });
-  assert.match(messages[0].content, /0 to 10 questions/);
-  assert.match(messages[0].content, /Do not repeat existing questions/);
-  const payload = JSON.parse(messages[1].content);
-  assert.equal(payload.currentReply, 'Current reply');
-  assert.equal(payload.existingQuestions[0].question, 'Already asked?');
+test('combined generated responses require a complete reply and a questions list', () => {
+  const generated = parseGeneratedResponse(JSON.stringify({
+    reply: 'A **Markdown** reply.',
+    questions: [{ question: 'Who is this for?', quote: null, impact: 8 }]
+  }));
+  assert.equal(generated.content, 'A **Markdown** reply.');
+  assert.equal(generated.questions.length, 1);
+  assert.equal(generated.questions[0].question, 'Who is this for?');
+  assert.throws(() => parseGeneratedResponse('{"questions":[]}'), /complete reply and a questions list/);
+  assert.throws(() => parseGeneratedResponse('{"reply":"Text"}'), /complete reply and a questions list/);
+  assert.throws(() => parseGeneratedResponse('not json'), /invalid JSON/);
+});
+
+test('clarifying question parsing enforces a ranked set capped at ten', () => {
   const parsed = parseClarifyingQuestions(JSON.stringify({ questions: [
     { question: 'Low impact?', quote: null, impact: 2 },
     { question: 'High impact?', quote: 'Current', impact: 10 },
