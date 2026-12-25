@@ -118,6 +118,9 @@ test('selection sends the surrounding element as explicit context', () => {
 
 test('proactive clarifying questions return as open toggleable threads', () => {
   assert.match(app, /requestClarifyingQuestions/);
+  assert.match(app, /retryMessages/);
+  assert.match(app, /refreshClarifyingQuestions\(chatId, true\)/);
+  assert.match(app, /Your reply is unchanged/);
   assert.match(app, /refreshClarifyingQuestions/);
   assert.match(app, /addClarifyingQuestions/);
   assert.match(app, /answerClarifyingQuestion/);

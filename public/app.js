@@ -423,16 +423,26 @@ export async function classifyIntent(currentSettings, text, context = {}) {
 }
 
 export async function requestClarifyingQuestions(currentSettings, context) {
-  const data = await requestMistral(currentSettings, createClarifyingQuestionMessages(currentSettings, context), {
-    json: true,
-    maxTokens: Math.min(currentSettings.maxTokens, 2000)
-  });
-  return parseClarifyingQuestions(extractMessageContent(data));
+  const options = { json: true, maxTokens: Math.min(currentSettings.maxTokens, 2000) };
+  const messages = createClarifyingQuestionMessages(currentSettings, context);
+  const data = await requestMistral(currentSettings, messages, options);
+  const content = extractMessageContent(data);
+  const questions = parseClarifyingQuestions(content);
+  if (!context.initial || questions.length) return questions;
+  const retryMessages = [...messages,
+    { role: 'assistant', content },
+    { role: 'user', content: 'The previous response contained no questions. Return at least one high-impact clarifying question about a reasonable uncertainty in the original request or current reply. Return only the JSON object.' }
+  ];
+  const retryData = await requestMistral(currentSettings, retryMessages, options);
+  const retryQuestions = parseClarifyingQuestions(extractMessageContent(retryData));
+  if (!retryQuestions.length) throw new Error('No clarifying questions were generated. Please try again.');
+  return retryQuestions;
 }
 
-async function refreshClarifyingQuestions(chatId) {
+async function refreshClarifyingQuestions(chatId, initial = false) {
   const chat = state.chats.find(candidate => candidate.id === chatId);
   if (!chat?.artifact || busy) return;
+  clearNotice();
   setBusy(true, 'clarifications');
   render();
   const before = new Set(chat.artifact.threads.map(thread => thread.id));
@@ -441,6 +451,7 @@ async function refreshClarifyingQuestions(chatId) {
     const questions = await requestClarifyingQuestions(settings, {
       request: chat.request.text,
       content: chat.artifact.content,
+      initial,
       existingQuestions: questionContext(chat.artifact)
     });
     chat.artifact = addClarifyingQuestions(chat.artifact, questions);
@@ -451,8 +462,9 @@ async function refreshClarifyingQuestions(chatId) {
       chat.updatedAt = new Date().toISOString();
       saveState();
     }
-  } catch {
-    toast('Reply saved, but clarifying questions could not be generated.');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Clarifying questions could not be generated.';
+    showNotice(`${message} Your reply is unchanged.`);
   } finally {
     setBusy(false);
     render();
@@ -481,7 +493,7 @@ async function generateInitialArtifact(chatId) {
     setBusy(false);
     render(created);
   }
-  if (created) await refreshClarifyingQuestions(chatId);
+  if (created) await refreshClarifyingQuestions(chatId, true);
 }
 
 async function sendInitialMessage(text) {
