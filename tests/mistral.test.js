@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractMessageContent } from '../public/mistral.js';
+import { extractMessageContent, parseJsonContent, requestMistral } from '../public/mistral.js';
 
 test('extracts final text without exposing thinking chunks', () => {
   const data = {
@@ -9,26 +9,20 @@ test('extracts final text without exposing thinking chunks', () => {
       message: {
         content: [
           { type: 'thinking', thinking: [{ type: 'text', text: 'private reasoning' }] },
-          { type: 'text', text: '{"blocks":[{"kind":"sentence","text":"A complete answer."}]}' }
+          { type: 'text', text: 'A complete answer.' }
         ]
       }
     }]
   };
-  assert.equal(extractMessageContent(data), '{"blocks":[{"kind":"sentence","text":"A complete answer."}]}');
+  assert.equal(extractMessageContent(data), 'A complete answer.');
 });
 
-test('reports the confirmed thinking-only token exhaustion as a truncated reply', () => {
+test('reports token exhaustion as a truncated reply', () => {
   const data = {
     choices: [{
       finish_reason: 'length',
       message: { content: [{ type: 'thinking', thinking: [{ type: 'text', text: 'planning' }] }] }
-    }],
-    usage: {
-      prompt_tokens: 285,
-      completion_tokens: 2400,
-      total_tokens: 2685,
-      completion_tokens_details: { reasoning_tokens: 2399 }
-    }
+    }]
   };
   assert.throws(() => extractMessageContent(data), /ran out of room before it finished/);
 });
@@ -44,6 +38,47 @@ test('reports a thinking-only response with no final answer as empty', () => {
 });
 
 test('continues to accept plain string content', () => {
-  const data = { choices: [{ finish_reason: 'stop', message: { content: '{"blocks":[]}' } }] };
-  assert.equal(extractMessageContent(data), '{"blocks":[]}');
+  const data = { choices: [{ finish_reason: 'stop', message: { content: 'A complete answer.' } }] };
+  assert.equal(extractMessageContent(data), 'A complete answer.');
+});
+
+test('request options override the main model for small structured calls', async () => {
+  const originalFetch = globalThis.fetch;
+  let body;
+  globalThis.fetch = async (url, options) => {
+    body = JSON.parse(options.body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"intent":"question"}' } }] }), { status: 200 });
+  };
+  try {
+    await requestMistral({ model: 'main-model', temperature: 0.7, maxTokens: 4000, timeoutMs: 1000, apiRoute: '/api/mistral' }, [{ role: 'user', content: 'Classify' }], {
+      model: 'mistral-5-nano',
+      temperature: 0,
+      maxTokens: 1024,
+      json: true,
+      timeoutMs: 1000
+    });
+    assert.equal(body.model, 'mistral-5-nano');
+    assert.equal(body.temperature, 0);
+    assert.equal(body.maxTokens, 1024);
+    assert.equal(body.json, true);
+    assert.deepEqual(parseJsonContent('{"intent":"question"}'), { intent: 'question' });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('ordinary reply requests do not enable JSON mode', async () => {
+  const originalFetch = globalThis.fetch;
+  let body;
+  globalThis.fetch = async (url, options) => {
+    body = JSON.parse(options.body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'Plain Markdown' } }] }), { status: 200 });
+  };
+  try {
+    await requestMistral({ model: 'main-model', temperature: 0.2, maxTokens: 4000, timeoutMs: 1000, apiRoute: '/api/mistral' }, [{ role: 'user', content: 'Reply' }]);
+    assert.equal(body.model, 'main-model');
+    assert.equal(body.json, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

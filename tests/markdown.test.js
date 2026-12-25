@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bootstrapAnswer, createChat, exportChatMarkdown } from '../public/core.js';
+import { createArtifact, createChat, exportChatMarkdown } from '../public/core.js';
 import { parseMarkdownElements, renderInlineMarkdown, renderMarkdown, renderMarkdownElement } from '../public/markdown.js';
-import { parseReplyContent } from '../public/app.js';
 
 const NOW = '2026-12-24T12:00:00.000Z';
 
@@ -18,12 +17,12 @@ test('Markdown parsing keeps prose, tables, lists, and code as distinct elements
   assert.equal(elements[4].language, 'js');
 });
 
-test('raw Markdown replies bootstrap sentence annotation and whole-element annotation targets', () => {
-  const answer = bootstrapAnswer('First sentence. Second sentence.\n\n| Name | Value |\n| --- | --- |\n| A | 1 |', options());
-  assert.deepEqual(answer.blocks.map(block => block.kind), ['sentence', 'sentence', 'table']);
-  assert.equal(answer.blocks[0].group, answer.blocks[1].group);
-  assert.equal(answer.blocks[2].group, null);
-  assert.equal(answer.versions.length, 1);
+test('plain Markdown replies remain intact for native text selection', () => {
+  const content = 'First sentence. Second sentence.\n\n| Name | Value |\n| --- | --- |\n| A | 1 |';
+  const artifact = createArtifact(content, options());
+  assert.equal(artifact.content, content);
+  assert.match(renderMarkdown(artifact.content), /<table>/);
+  assert.match(renderMarkdown(artifact.content), /First sentence\. Second sentence\./);
 });
 
 test('tables render as readable Markdown tables with alignment and escaped content', () => {
@@ -52,21 +51,9 @@ test('inline Markdown preserves code and formatting while escaping HTML', () => 
   assert.doesNotMatch(html, /<img/);
 });
 
-test('raw reply text is accepted while malformed JSON is still rejected', () => {
-  assert.equal(parseReplyContent('A normal **Markdown** reply.'), 'A normal **Markdown** reply.');
-  assert.deepEqual(parseReplyContent('{"blocks":[{"kind":"sentence","text":"Hello."}]}'), { blocks: [{ kind: 'sentence', text: 'Hello.' }] });
-  assert.throws(() => parseReplyContent('{"blocks":'), /invalid JSON/);
-});
-
 test('Markdown elements survive chat export', () => {
   const chat = createChat('Compare options', options());
-  const answer = bootstrapAnswer({ blocks: [
-    { kind: 'table', text: '| A | B |\n| --- | --- |\n| 1 | 2 |' },
-    { kind: 'heading', level: 2, text: 'Details' },
-    { kind: 'code', language: 'js', text: 'const x = 1;' },
-    { kind: 'quote', text: 'Quoted text' }
-  ] }, options());
-  chat.messages.push(answer);
+  chat.artifact = createArtifact('| A | B |\n| --- | --- |\n| 1 | 2 |\n\n## Details\n\n```js\nconst x = 1;\n```\n\n> Quoted text', options());
   const markdown = exportChatMarkdown(chat);
   assert.match(markdown, /\| A \| B \|/);
   assert.match(markdown, /## Details/);

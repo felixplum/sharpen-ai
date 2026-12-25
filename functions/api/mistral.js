@@ -64,7 +64,7 @@ export async function onRequestPost(context) {
     const data = await upstream.json().catch(() => ({}));
     if (!upstream.ok) {
       const detail = typeof data.message === 'string' ? data.message : `HTTP ${upstream.status}`;
-      return json({ error: `Mistral API error: ${detail}${payload.response_format ? '. If the model rejects JSON mode, disable it in Settings.' : ''}` }, upstream.status);
+      return json({ error: `Mistral API error: ${detail}${payload.response_format ? '. The model may not support JSON mode.' : ''}` }, upstream.status);
     }
     return json(data);
   } catch (error) {

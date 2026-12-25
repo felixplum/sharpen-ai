@@ -1,35 +1,44 @@
 # Sharpen
 
-Sharpen is a general-purpose chat interface with one additional gesture: choose **Annotate** on a reply, select a sentence or a complete Markdown element, leave a note, and choose **Sharpen reply** to revise only what that note requires.
+Sharpen is a single-artifact writing interface. Ask for a reply, select any part of it with normal text selection, and either ask a question or suggest a change. Questions open small, toggleable note threads; feedback revises the one current reply in place.
 
-The interface is a single clean chat column. It does not expose the underlying data model or require any special vocabulary. Ordinary messages, explanations, prose, bullets, and follow-up questions all use the same composer.
+There is no annotate mode, no ask/edit/remove mode selector, and no inline stack of superseded replies. Earlier versions are available only in the read-only history viewer.
 
 ## What the app does
 
-- Handles ordinary back-and-forth chat without forcing a list or any other response shape
+- Creates one living reply for each chat from the initial request
+- Uses ordinary browser text selection on mouse and touch, with a small floating comment field
+- Leaves the native browser context menu, including copy, unchanged
+- Uses `mistral-5-nano` to classify each subsequent message as a question or feedback
+- Answers questions without changing the reply and keeps the conversation in a toggleable note thread
+- Places selection notes near the relevant passage and general notes at the top of the reply
+- Revises the complete reply in place when feedback is given, asking the model to stay as close as possible otherwise
+- Keeps previous versions in an on-demand, read-only history viewer
+- Supports follow-up questions and feedback inside an existing note thread
 - Renders natural Markdown prose, headings, lists, tables, code, quotes, links, and inline formatting
-- Splits prose into selectable sentences and keeps each complete Markdown element selectable as one unit
-- Uses an explicit Annotate mode, with touch scrolling protected from accidental selection and mouse drag selection available on desktop
-- Keeps notes next to the text they concern
-- Applies keep/remove choices locally and revises other text only after **Sharpen reply**
-- Shows only the current reply in the conversation; earlier versions are available in an on-demand, read-only history viewer
-- Attaches follow-up answers to the selected text without rewriting it
-- Generates up to 10 impact-ranked clarifying questions, with preset or custom answers and a Skip choice
-- Keeps only the top three open questions visible in a collapsible inline panel
-- Applies answered questions as soft preferences through **Improve reply** and later chat context
-- Saves chats and settings in browser local storage
-- Exports a chat as Markdown
+- Saves chats and settings in browser local storage and exports the current reply as Markdown
+
+## Interaction model
+
+1. The first message in a new chat creates the reply directly; there is no existing reply to classify against.
+2. Every later composer, selection, or note-thread message is classified by Mistral 5 Nano. The classifier returns only `{"intent":"question"}` or `{"intent":"feedback"}` using structured JSON output, temperature 0, and a 1024-token output budget.
+3. A question is answered by the configured main model using the original request, current reply, selected text, and existing note conversation. The reply and its version number do not change.
+4. Feedback asks the configured main model for the complete revised reply in Markdown. The prompt explicitly requires structural and semantic closeness except where the feedback requires a change.
+5. A successful revision replaces the current reply and moves the previous version into history. General feedback creates no inline note; selection feedback leaves a small note marker.
+6. If Nano returns invalid output or is unavailable, the app shows the error and preserves the user’s message. It never falls back to question-mark or keyword heuristics.
+
+Change requests phrased as questions, such as “Could you shorten this?”, are explicitly covered by the classifier prompt. Follow-up messages inside a note are classified again, so a thread can contain both discussion and feedback.
 
 ## Project structure
 
 ```text
 public/
-  index.html              Chat shell and plain-language settings
-  styles.css              Responsive light/dark chat UI
-  app.js                  Chat controller, annotation mode, history, and local persistence
-  core.js                 Generic messages, notes, scoped revision, and export
+  index.html              Single-reply shell, floating selection field, and settings
+  styles.css              Responsive light/dark reply, note, and composer UI
+  app.js                  Native selection, Nano routing, threads, history, and persistence
+  core.js                 Living-reply model, prompts, intent parsing, and export
   markdown.js             Safe Markdown parsing and rendering without runtime dependencies
-  mistral.js              Same-origin browser client
+  mistral.js              Same-origin browser client with per-call model overrides
 worker/
   index.js                Worker entry point: API route plus static-asset fallback
 functions/
@@ -39,6 +48,43 @@ tests/                    Node built-in test suites
 .github/workflows/ci.yml  Syntax and regression checks
 package.json              Test commands; no runtime dependencies
 ```
+
+## Settings and uncertainty
+
+| UI setting | Developer meaning | What remains uncertain |
+| --- | --- | --- |
+| Model name | Main model for replies, revisions, and question answers; defaults to `mistral-large-latest` | Account availability, context size, cost, and task fit |
+| Creativity | Sampling temperature for the main model | The right value for the selected model and task |
+| Response length | Maximum output tokens for the main model; defaults to 4000 | Reasoning and visible answers can share this budget |
+| Instructions for replies | Editable natural-language prefix for initial replies | Response behavior varies by model and prompt |
+| Instructions for revisions | Editable natural-language prefix for full-reply revisions | Revision quality and semantic drift vary by model and prompt |
+| Instructions for question answers | Editable natural-language prefix for note-thread answers | Answer quality and conflict handling vary by model and prompt |
+
+Intent classification always uses `mistral-5-nano`, separately from the editable main model. Main-model replies are plain Markdown; JSON mode is used only for the small Nano classification call. For Mistral Large 4 model IDs, the Worker explicitly sends `reasoning_effort: "low"` so reasoning does not consume the entire visible-answer budget. Saved response budgets below 4000 and timeouts below 60 seconds are raised when settings load.
+
+Mistral documentation:
+
+- [Mistral 5 Nano](https://docs.mistral.ai/models/mistral-5-nano) — official API IDs `mistral-5-nano` and `mistral-5-0-nano`, structured outputs, pricing, and limits
+- [Mistral chat completions](https://docs.mistral.ai/inference/conversations/chat-completion)
+- [Mistral structured outputs](https://docs.mistral.ai/inference/conversations/structured-output)
+- [Mistral reasoning](https://docs.mistral.ai/inference/conversations/reasoning)
+
+## Local persistence and privacy
+
+- `sharpen.chat.v3` stores each chat’s original request, current reply, version history, and note threads
+- `sharpen.settings.v3` stores the main model, sampling choices, response length, and editable instructions
+- The previous v2 records are not migrated to the new interaction model
+- Clearing site data removes these records. Export is the portable backup format
+- There is no server-side chat database, cross-chat preference learning, or telemetry in the app
+- The browser never receives or stores the API key
+
+## Revision model and limits
+
+The old block-edit schema, scope closure, protected-block registers, and byte-for-byte conservation checks are intentionally removed. Revision is now a complete regeneration with a strong closeness instruction and version snapshots.
+
+This is simpler and more flexible, but it is not a guarantee: the model can still drift beyond the requested change. Use History to inspect earlier versions. Notes anchored to text that no longer exists are collected below the reply under “Notes from earlier versions”; repeated identical passages may require manual inspection because anchoring is quote-based.
+
+The dependency-free renderer supports common Markdown elements, but not every extension such as footnotes, Mermaid diagrams, or embedded HTML. Raw HTML is escaped rather than executed.
 
 ## Deploy with Workers Builds
 
@@ -63,9 +109,12 @@ Optional runtime settings:
 - `MISTRAL_API_URL`: upstream chat-completions URL. The default is `https://api.mistral.ai/v1/chat/completions`.
 - `MISTRAL_TIMEOUT_MS`: upstream timeout from 1000 to 120000 ms. The default is 60000 ms.
 
-The browser never receives or stores the API key. Chat state is never written to the Worker or a database.
+**Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota. Every classified message now makes a Nano call followed by a main-model call.
 
-**Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota.
+Cloudflare documentation:
+
+- [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/)
+- [Cloudflare Workers static assets](https://developers.cloudflare.com/workers/static-assets/)
 
 ## Local preview
 
@@ -77,56 +126,6 @@ npx wrangler dev --ip 127.0.0.1 --port 8788
 
 This serves the Worker and static assets on loopback only. Real Mistral requests additionally require a locally configured runtime key; never commit that key or place it in `wrangler.jsonc`.
 
-## Settings and uncertainty
-
-The UI uses plain language and labels every default as a starting point rather than a guarantee.
-
-| UI setting | Developer meaning | What remains uncertain |
-| --- | --- | --- |
-| Model name | `mistral-large-latest` | Account availability, context size, cost, and task fit |
-| Creativity | Sampling temperature | The right value for the selected model and task |
-| Response length | Maximum output tokens; defaults to 4000 | Reasoning and the visible answer share this budget, so larger replies may need more room |
-| Instructions for replies | Editable natural-language prefix for replies and clarifying-question generation | Structured-response behavior and question selection vary by model |
-| Instructions for Sharpen | Editable natural-language prefix | Revision quality varies by model and prompt |
-| Instructions for selected-text answers | Editable natural-language prefix | Conflict detection varies by model and prompt |
-
-The connection defaults are not exposed as user-facing technical controls. The native endpoint and `json_object` mode are documented by Mistral; account and model support still need verification. For Mistral Large 4 model IDs, the Worker explicitly sends `reasoning_effort: "low"`; without it, Large 4 defaults to high reasoning and can consume the entire output budget before producing a visible answer. Other model IDs do not receive that parameter. Saved response budgets below 4000 and timeouts below 60 seconds are raised when settings load so existing browsers receive the fix too.
-
-Documentation checked on 2026-12-24:
-
-- [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) — automatic Git builds, project-name matching, and preview behavior.
-- [Cloudflare Workers static assets](https://developers.cloudflare.com/workers/static-assets/) — asset bindings and Worker routing.
-- [Mistral chat completions](https://docs.mistral.ai/inference/conversations/chat-completion) — native endpoint and `mistral-large-latest` examples.
-- [Mistral JSON mode](https://docs.mistral.ai/inference/conversations/structured-output/json-mode) — `response_format: {"type": "json_object"}` and stringified JSON content.
-- [Mistral reasoning](https://docs.mistral.ai/inference/conversations/reasoning) — Large 4 supports `low`, `medium`, and `high`; omitting the setting uses `high`, and thinking chunks share the completion budget with final text.
-
-## Clarifying questions
-
-- Each model response can add 0 to 10 questions. The app keeps the highest-impact 10 from that response even if they are unsorted, and shows the top three open clarifying questions first.
-- Questions can concern the whole reply or specific passages. Preset answers take one tap; every question also accepts a custom answer and can be skipped.
-- The question panel and previous answers are collapsible so they do not compete with the reply or annotation controls.
-- Answering saves a soft preference; it does not rewrite the reply immediately. **Improve reply** considers all unapplied answers together, alongside any pending notes, only when chosen.
-- Skipped questions are excluded from model context. Answered questions remain soft context for later revisions and normal replies; they never override newer instructions, explicit notes, kept text, or removed text.
-
-## Local persistence and privacy
-
-- `sharpen.chat.v2` stores chats, ordinary messages, replies, selectable text, notes, follow-ups, questions, preset options, impact rankings, answer/application status, changes, and convergence metadata.
-- `sharpen.settings.v2` stores the model name, sampling choices, response length, connection defaults, and editable instructions.
-- Clearing site data removes these records. Export is the portable backup format.
-- There is no cross-chat preference learning and no server-side chat database.
-- Normal replies use recent chat history and answered clarifications as soft context. A follow-up attached to selected text receives only the current reply, applied notes, and that question—not the chat transcript, pending notes, or other follow-up threads.
-
-## Revision correctness
-
-1. Notes remain pending until **Sharpen** is chosen for that reply.
-2. Declared relationships determine which passages may change. Unclear targeting becomes a question.
-3. Only editable passages are sent for revision. Removed passages and unrelated chat history are excluded.
-4. Keep/remove choices are applied by the system, not delegated to the model. Kept text requires explicit permission before revision.
-5. Every proposed edit needs a valid note or answered question and a reason. Out-of-scope or unjustified responses fail without committing a partial revision.
-6. Every passage outside the requested scope is compared byte-for-byte. Kept and removed passages have additional protection.
-7. With no new notes or unapplied answers, Sharpen returns the same reply object and byte-identical serialization. Convergence metadata is stored separately.
-8. Clarification answers are revision causes, not annotation notes. They cannot unlock kept text, restore removed text, or create kept-text escalation questions, and they are marked applied only after a successful revision.
-
 ## Verification
 
 ```bash
@@ -135,15 +134,9 @@ npm test
 npx wrangler deploy --dry-run
 ```
 
-The suites cover generic prose, bullets, Markdown elements and tables, safe rendering, raw Markdown replies, normal chat context, selection routing, inline notes, idempotence, conservation, atomic scope failures, kept-text escalation, removed-text restoration, follow-up isolation, ranked clarifications, soft-constraint revision, skipped-question exclusion, exports, Worker routing, static-asset fallback, proxy validation, credential non-disclosure, opt-in touch-safe annotation, on-demand history, and checks that the user-facing shell avoids implementation jargon and forced response shapes. CI runs the Node checks on pushes and pull requests.
+The suites cover the living-reply model, version history, selection and general feedback, question threads and follow-ups, Nano request overrides, structured intent parsing without heuristic fallback, plain-Markdown main-model calls, safe rendering, exports, storage validation, Worker routing, proxy validation, credential non-disclosure, native selection hooks, and the absence of the old annotate-mode controls.
 
-Proxy tests mock the upstream fetch. Real-browser interaction and live Mistral behavior still require a deployed smoke test with the chosen model and instructions.
-
-## Current limits
-
-- Automated web research is not included. Questions that need checking can be answered manually or left unresolved.
-- The dependency-free renderer supports common Markdown elements, but not every extension such as footnotes, Mermaid diagrams, or embedded HTML. Raw HTML is escaped rather than executed.
-- There is no telemetry, cross-chat resurfacing, or automated preference learning.
+Proxy and classifier tests mock upstream fetch. Real-browser mouse/touch selection, note anchoring, and live Mistral 5 Nano behavior still require a deployed smoke test with the chosen main model and instructions.
 
 ## License
 
