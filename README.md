@@ -11,6 +11,8 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 - Leaves the native browser context menu, including copy, unchanged
 - Uses `mistral-5-nano` to classify each subsequent message as a question or feedback
 - Answers questions without changing the reply and keeps the conversation in a toggleable note thread
+- Generates and retains up to ten high-impact clarifying questions after replies and revisions; the three highest-impact open questions stay visible and the rest are collapsible
+- Saves answers to proactive questions as soft preferences for the next revision without changing the current version
 - Places selection notes near the relevant passage and general notes at the top of the reply
 - Revises the complete reply in place when feedback is given, asking the model to stay as close as possible otherwise
 - Keeps previous versions in an on-demand, read-only history viewer
@@ -21,11 +23,13 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 ## Interaction model
 
 1. The first message in a new chat creates the reply directly; there is no existing reply to classify against.
-2. Every later composer, selection, or note-thread message is classified by Mistral 5 Nano. The classifier returns only `{"intent":"question"}` or `{"intent":"feedback"}` using structured JSON output, temperature 0, and a 1024-token output budget.
-3. A question is answered by the configured main model using the original request, current reply, selected text, and existing note conversation. The reply and its version number do not change.
-4. Feedback asks the configured main model for the complete revised reply in Markdown. The prompt explicitly requires structural and semantic closeness except where the feedback requires a change.
-5. A successful revision replaces the current reply and moves the previous version into history. General feedback creates no inline note; selection feedback leaves a small note marker.
-6. If Nano returns invalid output or is unavailable, the app shows the error and preserves the user’s message. It never falls back to question-mark or keyword heuristics.
+2. After initial replies and successful revisions, the main model can generate up to ten non-duplicate, impact-ranked clarifying questions. The three highest-impact open questions stay visible as `?` markers; additional open questions sit in a collapsible “Show more” disclosure. The first new question opens automatically.
+3. Answering a proactive question saves a soft preference for the next revision. It does not change the reply or version and does not trigger a revision loop.
+4. Every later composer, selection, or note-thread message is classified by Mistral 5 Nano. The classifier returns only `{"intent":"question"}` or `{"intent":"feedback"}` using structured JSON output, temperature 0, and a 1024-token output budget.
+5. A question is answered by the configured main model using the original request, current reply, exact selection, complete surrounding element, and existing note conversation. The reply and its version number do not change.
+6. Feedback asks the configured main model for the complete revised reply in Markdown. The prompt explicitly requires structural and semantic closeness except where the feedback requires a change. Answered proactive questions are included as soft preferences.
+7. A successful revision replaces the current reply and moves the previous version into history. General feedback creates no inline note; selection feedback leaves a small note marker.
+8. If Nano returns invalid output or is unavailable, the app shows the error and preserves the user’s message. It never falls back to question-mark or keyword heuristics. Proactive-question failures leave the reply intact and show a non-blocking toast.
 
 Change requests phrased as questions, such as “Could you shorten this?”, are explicitly covered by the classifier prompt. Follow-up messages inside a note are classified again, so a thread can contain both discussion and feedback.
 
@@ -53,14 +57,15 @@ package.json              Test commands; no runtime dependencies
 
 | UI setting | Developer meaning | What remains uncertain |
 | --- | --- | --- |
-| Model name | Main model for replies, revisions, and question answers; defaults to `mistral-large-latest` | Account availability, context size, cost, and task fit |
+| Model name | Main model for replies, revisions, question answers, and proactive questions; defaults to `mistral-large-latest` | Account availability, context size, cost, and task fit |
 | Creativity | Sampling temperature for the main model | The right value for the selected model and task |
 | Response length | Maximum output tokens for the main model; defaults to 4000 | Reasoning and visible answers can share this budget |
 | Instructions for replies | Editable natural-language prefix for initial replies | Response behavior varies by model and prompt |
 | Instructions for revisions | Editable natural-language prefix for full-reply revisions | Revision quality and semantic drift vary by model and prompt |
 | Instructions for question answers | Editable natural-language prefix for note-thread answers | Answer quality and conflict handling vary by model and prompt |
+| Instructions for clarifying questions | Editable natural-language prefix for proactive question generation | Question relevance and frequency vary by model and prompt |
 
-Intent classification always uses `mistral-5-nano`, separately from the editable main model. Main-model replies are plain Markdown; JSON mode is used only for the small Nano classification call. For Mistral Large 4 model IDs, the Worker explicitly sends `reasoning_effort: "low"` so reasoning does not consume the entire visible-answer budget. Saved response budgets below 4000 and timeouts below 60 seconds are raised when settings load.
+Intent classification always uses `mistral-5-nano`, separately from the editable main model. Main-model replies are plain Markdown; JSON mode is used for Nano classification and the bounded proactive-question call. For Mistral Large 4 model IDs, the Worker explicitly sends `reasoning_effort: "low"` so reasoning does not consume the entire visible-answer budget. Saved response budgets below 4000 and timeouts below 60 seconds are raised when settings load.
 
 Mistral documentation:
 
@@ -109,7 +114,7 @@ Optional runtime settings:
 - `MISTRAL_API_URL`: upstream chat-completions URL. The default is `https://api.mistral.ai/v1/chat/completions`.
 - `MISTRAL_TIMEOUT_MS`: upstream timeout from 1000 to 120000 ms. The default is 60000 ms.
 
-**Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota. Every classified message now makes a Nano call followed by a main-model call.
+**Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota. Every classified message makes a Nano call followed by a main-model call; initial replies and revisions also make a proactive-question generation call.
 
 Cloudflare documentation:
 
@@ -134,9 +139,9 @@ npm test
 npx wrangler deploy --dry-run
 ```
 
-The suites cover the living-reply model, version history, selection and general feedback, question threads and follow-ups, Nano request overrides, structured intent parsing without heuristic fallback, plain-Markdown main-model calls, safe rendering, exports, storage validation, Worker routing, proxy validation, credential non-disclosure, native selection hooks, and the absence of the old annotate-mode controls.
+The suites cover the living-reply model, version history, selection and general feedback, surrounding-element context, proactive question generation and answers, question threads and follow-ups, Nano request overrides, structured intent parsing without heuristic fallback, plain-Markdown main-model calls, safe user and assistant Markdown rendering, compact composer sizing, exports, storage validation, Worker routing, proxy validation, credential non-disclosure, native selection hooks, and the absence of the old annotate-mode controls.
 
-Proxy and classifier tests mock upstream fetch. Real-browser mouse/touch selection, note anchoring, and live Mistral 5 Nano behavior still require a deployed smoke test with the chosen main model and instructions.
+Proxy, classifier, and question-generation tests mock upstream fetch. Real-browser mouse/touch selection, composer layout, note anchoring, and live Mistral behavior still require a deployed smoke test with the chosen main model and instructions.
 
 ## License
 
