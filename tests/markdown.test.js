@@ -17,12 +17,25 @@ test('Markdown parsing keeps prose, tables, lists, and code as distinct elements
   assert.equal(elements[4].language, 'js');
 });
 
-test('plain Markdown replies remain intact for native text selection', () => {
+test('plain Markdown replies expose sentence, paragraph, and table selection units', () => {
   const content = 'First sentence. Second sentence.\n\n| Name | Value |\n| --- | --- |\n| A | 1 |';
   const artifact = createArtifact(content, options());
+  const html = renderMarkdown(artifact.content);
   assert.equal(artifact.content, content);
-  assert.match(renderMarkdown(artifact.content), /<table>/);
-  assert.match(renderMarkdown(artifact.content), /First sentence\. Second sentence\./);
+  assert.match(html, /<table>/);
+  assert.match(html, /data-selection-unit="paragraph"/);
+  assert.match(html, /data-selection-unit="table"/);
+  assert.equal([...html.matchAll(/data-selection-unit="sentence"/g)].length, 2);
+});
+
+test('formatted paragraphs keep inline Markdown intact and select as a whole', () => {
+  const html = renderMarkdown('This is **bold text**. Another sentence.');
+  assert.match(html, /<p data-selection-unit="paragraph">This is <strong>bold text<\/strong>. Another sentence.<\/p>/);
+  assert.doesNotMatch(html, /data-selection-unit="sentence"/);
+  assert.doesNotMatch(html, /\*\*bold text\*\*/);
+  const spanning = renderMarkdown('**Bold first. Bold second** and `code. span`');
+  assert.match(spanning, /<strong>Bold first. Bold second<\/strong>/);
+  assert.match(spanning, /<code>code. span<\/code>/);
 });
 
 test('tables render as readable Markdown tables with alignment and escaped content', () => {
@@ -36,8 +49,8 @@ test('tables render as readable Markdown tables with alignment and escaped conte
 
 test('Markdown rendering supports common elements without allowing raw HTML or unsafe links', () => {
   const html = renderMarkdown('## Heading\n\n> Quote\n\n[safe](https://example.com/*literal*) [unsafe](javascript:alert(1))\n\n<script>alert(1)</script>');
-  assert.match(html, /<h2 class="heading-block">Heading<\/h2>/);
-  assert.match(html, /<blockquote>/);
+  assert.match(html, /<h2 class="heading-block" data-selection-unit="heading">Heading<\/h2>/);
+  assert.match(html, /<blockquote data-selection-unit="quote">/);
   assert.match(html, /href="https:\/\/example\.com\/\*literal\*"/);
   assert.doesNotMatch(html, /<script>/);
   assert.doesNotMatch(html, /href="javascript:/);

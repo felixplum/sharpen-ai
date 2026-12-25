@@ -7,7 +7,8 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 ## What the app does
 
 - Creates one living reply for each chat from the initial request
-- Uses ordinary browser text selection on mouse and touch, with a small floating comment field
+- Uses drag selection snapped to sentences, paragraphs, bullets, tables, code, quotes, and headings; vertical touch movement scrolls, while horizontal drag selects
+- Keeps the floating comment field open through focus and scrolling until explicit dismissal
 - Leaves the native browser context menu, including copy, unchanged
 - Uses `mistral-5-nano` to classify each subsequent message as a question or feedback
 - Answers questions without changing the reply and keeps the conversation in a toggleable note thread
@@ -31,6 +32,8 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 7. A successful revision replaces the current reply and moves the previous version into history. General feedback creates no inline note; selection feedback leaves a small note marker.
 8. If Nano returns invalid output or is unavailable, the app shows the error and preserves the user’s message. It never falls back to question-mark or keyword heuristics. Proactive-question failures leave the reply intact and show a non-blocking toast.
 
+Annotation drags snap to rendered selection units rather than pixel-perfect text ranges. Mouse drags can move in any direction; touch and pen require a predominantly horizontal drag, while vertical movement remains native scrolling and cancellation never opens the editor. Formatted paragraphs select as a whole so inline Markdown remains intact. The comment field dismisses only on outside pointer-down, Escape, the native context menu, or successful submit—not on focus, selection collapse, or scrolling.
+
 Change requests phrased as questions, such as “Could you shorten this?”, are explicitly covered by the classifier prompt. Follow-up messages inside a note are classified again, so a thread can contain both discussion and feedback.
 
 ## Project structure
@@ -39,7 +42,7 @@ Change requests phrased as questions, such as “Could you shorten this?”, are
 public/
   index.html              Single-reply shell, floating selection field, and settings
   styles.css              Responsive light/dark reply, note, and composer UI
-  app.js                  Native selection, Nano routing, threads, history, and persistence
+  app.js                  Element drag selection, Nano routing, threads, history, and persistence
   core.js                 Living-reply model, prompts, intent parsing, and export
   markdown.js             Safe Markdown parsing and rendering without runtime dependencies
   mistral.js              Same-origin browser client with per-call model overrides
@@ -139,7 +142,7 @@ npm test
 npx wrangler deploy --dry-run
 ```
 
-The suites cover the living-reply model, version history, selection and general feedback, surrounding-element context, proactive question generation and answers, question threads and follow-ups, Nano request overrides, structured intent parsing without heuristic fallback, plain-Markdown main-model calls, safe user and assistant Markdown rendering, compact composer sizing, exports, storage validation, Worker routing, proxy validation, credential non-disclosure, native selection hooks, and the absence of the old annotate-mode controls.
+The suites cover the living-reply model, version history, selection and general feedback, surrounding-element context, proactive question generation and answers, question threads and follow-ups, Nano request overrides, structured intent parsing without heuristic fallback, plain-Markdown main-model calls, safe user and assistant Markdown rendering, compact composer sizing, exports, storage validation, Worker routing, proxy validation, credential non-disclosure, scroll-safe element drag hooks, popover persistence, and the absence of the old annotate-mode controls.
 
 Proxy, classifier, and question-generation tests mock upstream fetch. Real-browser mouse/touch selection, composer layout, note anchoring, and live Mistral behavior still require a deployed smoke test with the chosen main model and instructions.
 

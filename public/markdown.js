@@ -131,13 +131,13 @@ export function parseMarkdownElements(value) {
 
 function renderTable(value) {
   const rows = sourceLines(value).filter(line => line.trim());
-  if (rows.length < 2 || !isTableDelimiter(rows[1])) return `<p>${renderInlineMarkdown(value)}</p>`;
+  if (rows.length < 2 || !isTableDelimiter(rows[1])) return `<p data-selection-unit="paragraph">${renderParagraph(value)}</p>`;
   const headers = splitTableRow(rows[0]);
   const alignments = splitTableRow(rows[1]).map(cell => cell.endsWith(':') && cell.startsWith(':') ? 'center' : cell.endsWith(':') ? 'right' : cell.startsWith(':') ? 'left' : '');
   const cell = (tag, text, index) => `<${tag}${alignments[index] ? ` class="align-${alignments[index]}"` : ''}>${renderInlineMarkdown(text)}</${tag}>`;
   const head = headers.map((text, index) => cell('th', text, index)).join('');
   const body = rows.slice(2).map(row => `<tr>${splitTableRow(row).map((text, index) => cell('td', text, index)).join('')}</tr>`).join('');
-  return `<div class="table-scroll"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  return `<div class="table-scroll" data-selection-unit="table"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function renderList(value) {
@@ -145,7 +145,7 @@ function renderList(value) {
   const ordered = /^\s*\d+[.)]\s+/.test(lines[0] || '');
   const items = lines.map(line => {
     const match = line.match(/^\s*(?:[-+*]|\d+[.)])\s+(.*)$/);
-    return `<li>${renderInlineMarkdown(match ? match[1] : line.trim())}</li>`;
+    return `<li data-selection-unit="bullet">${renderInlineMarkdown(match ? match[1] : line.trim())}</li>`;
   }).join('');
   const tag = ordered ? 'ol' : 'ul';
   return `<${tag}>${items}</${tag}>`;
@@ -153,11 +153,18 @@ function renderList(value) {
 
 function renderCode(value, language = '') {
   const safeLanguage = /^[a-zA-Z0-9_-]+$/.test(language) ? ` class="language-${language}"` : '';
-  return `<pre><code${safeLanguage}>${escapeHtml(value)}</code></pre>`;
+  return `<pre data-selection-unit="code"><code${safeLanguage}>${escapeHtml(value)}</code></pre>`;
 }
 
 function renderQuote(value) {
-  return `<blockquote>${String(value ?? '').split('\n').map(line => `<p>${renderInlineMarkdown(line)}</p>`).join('')}</blockquote>`;
+  return `<blockquote data-selection-unit="quote">${String(value ?? '').split('\n').map(line => `<p>${renderInlineMarkdown(line)}</p>`).join('')}</blockquote>`;
+}
+
+function renderParagraph(value) {
+  const text = String(value ?? '');
+  if (/[*_`\[]/.test(text)) return renderInlineMarkdown(text).replace(/\n/g, '<br>');
+  const parts = text.split(/(?<=[.!?])\s+/).filter(part => part.trim());
+  return parts.map(part => `<span data-selection-unit="sentence">${renderInlineMarkdown(part).replace(/\n/g, '<br>')}</span>`).join(' ');
 }
 
 export function renderMarkdownElement(block) {
@@ -165,18 +172,18 @@ export function renderMarkdownElement(block) {
   switch (block?.kind) {
     case 'heading': {
       const level = Math.min(6, Math.max(1, Number(block.level) || 3));
-      return `<h${level} class="heading-block">${renderInlineMarkdown(text)}</h${level}>`;
+      return `<h${level} class="heading-block" data-selection-unit="heading">${renderInlineMarkdown(text)}</h${level}>`;
     }
     case 'list': return renderList(text);
     case 'table': return renderTable(text);
     case 'code': return renderCode(text, block.language);
     case 'quote': return renderQuote(text);
-    case 'bullet': return `<ul><li>${renderInlineMarkdown(text)}</li></ul>`;
+    case 'bullet': return `<ul><li data-selection-unit="bullet">${renderInlineMarkdown(text)}</li></ul>`;
     case 'markdown': return renderMarkdown(text);
     case 'sentence':
     case 'paragraph':
     case 'prose':
-    default: return `<p>${renderInlineMarkdown(text).replace(/\n/g, '<br>')}</p>`;
+    default: return `<p data-selection-unit="paragraph">${renderParagraph(text)}</p>`;
   }
 }
 
