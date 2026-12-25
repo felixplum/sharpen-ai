@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyIntent, renderRequest, requestClarifyingQuestions, selectionContextForUnits, shouldStartElementDrag, splitOpenQuestions } from '../public/app.js';
+import { classifyIntent, renderRequest, renderSelectionRails, selectionContextForUnits, selectionRailUnits, splitOpenQuestions } from '../public/app.js';
 import { DEFAULT_SETTINGS, INTENT_MODEL } from '../public/core.js';
 
 function upstream(content, status = 200) {
@@ -135,36 +135,41 @@ test('element selection includes the exact units and complete surrounding elemen
   assert.equal(bulletSelection.surroundingText, 'First bullet Second bullet');
 });
 
-test('drag activation is scroll-safe on touch and flexible with a mouse', () => {
-  assert.equal(shouldStartElementDrag('mouse', 3, 4), false);
-  assert.equal(shouldStartElementDrag('mouse', 0, 20), true);
-  assert.equal(shouldStartElementDrag('touch', 0, 20), false);
-  assert.equal(shouldStartElementDrag('touch', 20, 2), true);
-  assert.equal(shouldStartElementDrag('touch', 10, 10), false);
-  assert.equal(shouldStartElementDrag('pen', 20, 2), true);
-});
-
-test('proactive questions use the main model with a bounded structured request', async () => {
-  const originalFetch = globalThis.fetch;
-  let request;
-  globalThis.fetch = async (url, options) => {
-    request = JSON.parse(options.body);
-    return upstream(JSON.stringify({ questions: [
-      { question: 'Lower impact?', quote: null, impact: 3 },
-      { question: 'Higher impact?', quote: 'Passage', impact: 9 }
-    ] }));
+test('selection rails are explicit buttons attached to each selectable unit', () => {
+  const originalDocument = globalThis.document;
+  const prepended = [];
+  const unit = {
+    dataset: { selectionUnit: 'paragraph' },
+    closest: () => null,
+    prepend: rail => prepended.push(rail)
+  };
+  const content = { querySelectorAll: () => [unit] };
+  globalThis.document = {
+    createElement: tag => ({
+      tag,
+      dataset: {},
+      setAttribute(name, value) { this[name] = value; }
+    })
   };
   try {
-    const questions = await requestClarifyingQuestions(settings(), { request: 'Request', content: 'Reply', existingQuestions: [] });
-    assert.deepEqual(questions.map(question => question.question), ['Higher impact?', 'Lower impact?']);
-    assert.equal(request.model, DEFAULT_SETTINGS.model);
-    assert.equal(request.json, true);
-    assert.equal(request.maxTokens, 2000);
-    assert.match(request.messages[0].content, /0 to 10 questions/);
-    assert.equal(JSON.parse(request.messages[1].content).currentReply, 'Reply');
+    renderSelectionRails(content);
+    assert.equal(prepended.length, 1);
+    assert.equal(prepended[0].tag, 'button');
+    assert.equal(prepended[0].type, 'button');
+    assert.equal(prepended[0].dataset.action, 'select-unit');
+    assert.equal(prepended[0]['aria-label'], 'Select paragraph');
+    assert.equal(prepended[0].textContent, undefined);
   } finally {
-    globalThis.fetch = originalFetch;
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
   }
+});
+
+test('rail discovery excludes units inside note threads', () => {
+  const visible = { closest: () => null };
+  const note = { closest: selector => selector === '.thread-attachment' ? {} : null };
+  const content = { querySelectorAll: () => [visible, note] };
+  assert.deepEqual(selectionRailUnits(content), [visible]);
 });
 
 test('only the three highest-impact open questions stay visible', () => {

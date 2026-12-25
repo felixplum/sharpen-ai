@@ -67,7 +67,7 @@ test('request options override the main model for small structured calls', async
   }
 });
 
-test('ordinary reply requests do not enable JSON mode', async () => {
+test('requests without an override do not enable JSON mode', async () => {
   const originalFetch = globalThis.fetch;
   let body;
   globalThis.fetch = async (url, options) => {
