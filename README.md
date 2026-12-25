@@ -13,7 +13,8 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 - Uses `mistral-5-nano` to classify each subsequent message as a question or feedback
 - Answers questions without changing the reply and keeps the conversation in a toggleable note thread
 - Includes up to ten high-impact clarifying questions in the same response as each reply or revision; the three highest-impact open questions stay visible and the rest are collapsible
-- Saves answers to proactive questions as soft preferences for the next revision without changing the current version
+- Saves answers to proactive questions as soft preferences and provides an explicit Regenerate with answers action without changing the current version prematurely
+- Manages response length automatically, retrying truncated main-model responses with a larger budget instead of asking the user to tune a setting
 - Places selection notes near the relevant passage and general notes at the top of the reply
 - Revises the complete reply in place when feedback is given, asking the model to stay as close as possible otherwise
 - Keeps previous versions in an on-demand, read-only history viewer
@@ -23,12 +24,12 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 
 ## Interaction model
 
-1. The first message in a new chat makes one structured main-model call returning both `reply` and `questions`; there is no separate question-generation phase.
+1. The first message in a new chat uses one combined main-model response flow returning both `reply` and `questions`; there is no separate question-generation phase. A truncated response is retried automatically with a larger budget.
 2. The combined response is validated before rendering. It can retain up to ten non-duplicate, impact-ranked clarifying questions. The three highest-impact open questions stay visible as `?` markers; additional open questions sit in a collapsible “Show more” disclosure. The first new question opens automatically.
-3. Answering a proactive question saves a soft preference for the next revision. It does not change the reply or version and does not trigger a revision loop.
-4. Every later composer, selection, or note-thread message is classified by Mistral 5 Nano. The classifier returns only `{"intent":"question"}` or `{"intent":"feedback"}` using structured JSON output, the API-compatible temperature of 1, and a 1024-token output budget.
+3. Answering a proactive question saves a soft preference and reveals Regenerate with answers in the thread and reply actions. It does not change the reply or version until that button is selected.
+4. Every later composer, selection, or note-thread message is classified by Mistral 5 Nano. The classifier returns only `{"intent":"question"}` or `{"intent":"feedback"}` using structured JSON output, the API-compatible temperature of 1, low reasoning effort, and a bounded 256-token output budget.
 5. A question is answered by the configured main model using the original request, current reply, exact selection, complete surrounding element, and existing note conversation. The reply and its version number do not change.
-6. Feedback makes one structured main-model call returning the complete revised `reply` and any new `questions` together. The prompt explicitly requires structural and semantic closeness except where the feedback requires a change. Answered proactive questions are included as soft preferences.
+6. Feedback and Regenerate with answers use the combined main-model flow returning the complete revised `reply` and any new `questions` together. The prompt explicitly requires structural and semantic closeness except where the feedback requires a change. Answered proactive questions are included as soft preferences, and regeneration bypasses intent classification because the button is an explicit revision request.
 7. A successful revision replaces the current reply and moves the previous version into history. General feedback creates no inline note; selection feedback leaves a small note marker.
 8. If Nano returns invalid output or is unavailable, the app shows the error and preserves the user’s message. It never falls back to question-mark or keyword heuristics. A combined response missing its reply or questions list is rejected rather than silently dropping either part.
 
@@ -62,13 +63,12 @@ package.json              Test commands; no runtime dependencies
 | --- | --- | --- |
 | Model name | Main model for replies, revisions, question answers, and proactive questions; defaults to `mistral-large-latest` | Account availability, context size, cost, and task fit |
 | Creativity | Sampling temperature for the main model | The right value for the selected model and task |
-| Response length | Maximum output tokens for the main model; defaults to 4000 | Reasoning, the reply, and its questions share this budget |
 | Instructions for replies | Editable natural-language prefix for initial replies | Response behavior varies by model and prompt |
 | Instructions for revisions | Editable natural-language prefix for full-reply revisions | Revision quality and semantic drift vary by model and prompt |
 | Instructions for question answers | Editable natural-language prefix for note-thread answers | Answer quality and conflict handling vary by model and prompt |
 | Instructions for clarifying questions | Editable natural-language prefix for proactive question generation | Question relevance and frequency vary by model and prompt |
 
-Intent classification always uses `mistral-5-nano`, separately from the editable main model. Initial replies and revisions use one structured JSON response containing a Markdown `reply` and a `questions` array; question answers remain plain Markdown. JSON mode is also used for Nano classification. Mistral 5 Nano and Flash reject lower sampling temperatures, so the Worker omits any temperature other than 1 for those model IDs rather than sending an invalid request. For Mistral Large 4 model IDs, the Worker explicitly sends `reasoning_effort: "low"`; prompts also ask for brief reasoning and reserve enough output tokens for the complete answer. Browser timeouts and connection failures are reported explicitly instead of exposing the raw `Failed to fetch` error. Saved response budgets below 4000 and timeouts below 60 seconds are raised when settings load.
+Intent classification always uses `mistral-5-nano`, separately from the editable main model. Initial replies and revisions use one structured JSON response containing a Markdown `reply` and a `questions` array; question answers remain plain Markdown. JSON mode is also used for Nano classification. Mistral 5 Nano and Flash reject lower sampling temperatures, so the Worker omits any temperature other than 1 for those model IDs rather than sending an invalid request. For Mistral Large 4 model IDs, the Worker explicitly sends `reasoning_effort: "low"`; prompts also ask for brief reasoning and reserve enough output tokens for the complete answer. Browser timeouts and connection failures are reported explicitly instead of exposing the raw `Failed to fetch` error. Main-model responses start with 4000 tokens and automatically retry truncation with doubled budgets up to 16384; saved response-length overrides are ignored. Saved timeouts below 60 seconds are raised when settings load.
 
 Mistral documentation:
 
@@ -80,7 +80,7 @@ Mistral documentation:
 ## Local persistence and privacy
 
 - `sharpen.chat.v3` stores each chat’s original request, current reply, version history, and note threads
-- `sharpen.settings.v3` stores the main model, sampling choices, response length, and editable instructions
+- `sharpen.settings.v3` stores the main model, sampling choices, and editable instructions
 - The previous v2 records are not migrated to the new interaction model
 - Clearing site data removes these records. Export is the portable backup format
 - There is no server-side chat database, cross-chat preference learning, or telemetry in the app
@@ -117,7 +117,7 @@ Optional runtime settings:
 - `MISTRAL_API_URL`: upstream chat-completions URL. The default is `https://api.mistral.ai/v1/chat/completions`.
 - `MISTRAL_TIMEOUT_MS`: upstream timeout from 1000 to 120000 ms. The default is 60000 ms.
 
-**Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota. Every classified message makes a Nano call followed by a main-model call. Initial replies and revisions each use one combined main-model call for the reply and its questions.
+**Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota. Every classified message makes a Nano call followed by a main-model call. Initial replies and revisions use one combined response flow for the reply and its questions; if that response is truncated, automatic budget expansion retries it and can consume additional main-model tokens.
 
 Cloudflare documentation:
 
@@ -142,7 +142,7 @@ npm test
 npx wrangler deploy --dry-run
 ```
 
-The suites cover the living-reply model, version history, rail selection and general feedback, surrounding-element context, combined reply-and-question validation, proactive question answers, question threads and follow-ups, Nano request overrides, structured intent parsing without heuristic fallback, safe user and assistant Markdown rendering, compact composer sizing, exports, storage validation, Worker routing, proxy validation, credential non-disclosure, popover persistence, and the absence of the old annotate-mode controls.
+The suites cover the living-reply model, version history, rail selection and general feedback, surrounding-element context, combined reply-and-question validation, automatic response-budget expansion, proactive question answers and explicit regeneration, question threads and follow-ups, bounded low-effort Nano request overrides, structured intent parsing without heuristic fallback, safe user and assistant Markdown rendering, compact composer sizing, exports, storage validation, Worker routing, proxy validation, credential non-disclosure, popover persistence, and the absence of the old annotate-mode controls.
 
 Proxy and classifier tests mock upstream fetch. Real-browser rail layout, touch interaction, composer layout, note anchoring, and live Mistral behavior still require a deployed smoke test with the chosen main model and instructions.
 

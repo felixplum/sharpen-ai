@@ -96,6 +96,9 @@ export function applyRevision(artifact, content, feedback, options = {}) {
   after.note = instruction;
   after.createdAt = now;
   after.updatedAt = now;
+  for (const thread of after.threads) {
+    if (thread.status === 'answered') thread.appliedVersion = after.version;
+  }
   const message = {
     id: idFactory('message'),
     role: 'user',
@@ -207,6 +210,10 @@ export function clarificationContext(artifact) {
     answer: details.answers.join('\n'),
     quote: details.quote
   }));
+}
+
+export function hasPendingClarifications(artifact) {
+  return (artifact?.threads || []).some(thread => thread.status === 'answered' && !thread.appliedVersion);
 }
 
 export function questionContext(artifact) {
@@ -366,6 +373,7 @@ function validThread(thread) {
     && (thread.surroundingText === undefined || typeof thread.surroundingText === 'string')
     && (thread.status === undefined || ['open', 'answered'].includes(thread.status))
     && (thread.impact === undefined || Number.isFinite(thread.impact))
+    && (thread.appliedVersion === undefined || Number.isInteger(thread.appliedVersion))
     && Array.isArray(thread.messages) && thread.messages.length > 0 && thread.messages.every(validMessage));
 }
 

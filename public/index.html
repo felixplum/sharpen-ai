@@ -90,24 +90,14 @@
         <input id="settings-model" type="text" required maxlength="120" autocomplete="off">
         <span class="field-hint">Used for replies, revisions, and answers. Intent classification uses Mistral 5 Nano separately.</span>
       </label>
-      <div class="settings-row">
-        <label>Creativity
-          <select id="settings-temperature">
-            <option value="0.2">Low</option>
-            <option value="0.7">Balanced</option>
-            <option value="1.2">High</option>
-          </select>
-          <span class="field-hint">Lower is more predictable.</span>
-        </label>
-        <label>Response length
-          <select id="settings-max-tokens">
-            <option value="4000">Medium</option>
-            <option value="8000">Long</option>
-            <option value="12000">Very long</option>
-          </select>
-          <span class="field-hint">More room helps longer replies finish completely.</span>
-        </label>
-      </div>
+      <label>Creativity
+        <select id="settings-temperature">
+          <option value="0.2">Low</option>
+          <option value="0.7">Balanced</option>
+          <option value="1.2">High</option>
+        </select>
+        <span class="field-hint">Lower is more predictable. Response length is managed automatically.</span>
+      </label>
       <label>Instructions for replies
         <textarea id="settings-reply-prompt" rows="4" required></textarea>
         <span class="field-hint">A starting point. You may need to adjust it for your model.</span>

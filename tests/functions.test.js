@@ -92,6 +92,28 @@ test('proxy surfaces the exact upstream failure without exposing credentials', a
   }
 });
 
+test('proxy forwards low reasoning effort for Nano classification', async () => {
+  const originalFetch = globalThis.fetch;
+  let forwarded;
+  globalThis.fetch = async (url, options) => {
+    forwarded = JSON.parse(options.body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"intent":"question"}' } }] }), { status: 200 });
+  };
+  try {
+    const response = await onRequestPost(context({ ...payload(), model: 'mistral-5-nano', temperature: 1, reasoningEffort: 'low' }));
+    assert.equal(response.status, 200);
+    assert.equal(forwarded.reasoning_effort, 'low');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('proxy rejects unsupported reasoning effort values', async () => {
+  const response = await onRequestPost(context({ ...payload(), reasoningEffort: 'high' }));
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /Only low reasoning effort/);
+});
+
 test('proxy omits rejected sampling temperatures for Mistral 5 models', async () => {
   const originalFetch = globalThis.fetch;
   const forwarded = [];

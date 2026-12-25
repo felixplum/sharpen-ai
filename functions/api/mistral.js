@@ -17,6 +17,9 @@ function validatePayload(payload) {
   if (payload.temperature !== undefined && (!Number.isFinite(payload.temperature) || payload.temperature < 0 || payload.temperature > 1.5)) {
     throw new Error('Temperature must be between 0 and 1.5.');
   }
+  if (payload.reasoningEffort !== undefined && payload.reasoningEffort !== 'low') {
+    throw new Error('Only low reasoning effort is supported.');
+  }
   if (!Number.isInteger(payload.maxTokens) || payload.maxTokens < 1 || payload.maxTokens > 16384) {
     throw new Error('maxTokens must be an integer between 1 and 16384.');
   }
@@ -29,13 +32,14 @@ function validatePayload(payload) {
     }
   }
   const temperature = MISTRAL_5_MODELS.has(payload.model) && payload.temperature !== 1 ? undefined : payload.temperature;
+  const reasoningEffort = payload.reasoningEffort || (LARGE_4_MODELS.has(payload.model) ? 'low' : undefined);
   return {
     model: payload.model,
     ...(temperature === undefined ? {} : { temperature }),
     max_tokens: payload.maxTokens,
     messages: payload.messages.map(message => ({ role: message.role, content: message.content })),
     ...(payload.json ? { response_format: { type: 'json_object' } } : {}),
-    ...(LARGE_4_MODELS.has(payload.model) ? { reasoning_effort: 'low' } : {})
+    ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {})
   };
 }
 

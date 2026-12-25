@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractMessageContent, parseJsonContent, requestMistral } from '../public/mistral.js';
+import { extractMessageContent, parseJsonContent, requestMistral, requestMistralContent } from '../public/mistral.js';
 
 test('extracts final text without exposing thinking chunks', () => {
   const data = {
@@ -53,13 +53,15 @@ test('request options override the main model for small structured calls', async
     await requestMistral({ model: 'main-model', temperature: 0.7, maxTokens: 4000, timeoutMs: 1000, apiRoute: '/api/mistral' }, [{ role: 'user', content: 'Classify' }], {
       model: 'mistral-5-nano',
       temperature: 1,
-      maxTokens: 1024,
+      maxTokens: 256,
+      reasoningEffort: 'low',
       json: true,
       timeoutMs: 1000
     });
     assert.equal(body.model, 'mistral-5-nano');
     assert.equal(body.temperature, 1);
-    assert.equal(body.maxTokens, 1024);
+    assert.equal(body.maxTokens, 256);
+    assert.equal(body.reasoningEffort, 'low');
     assert.equal(body.json, true);
     assert.deepEqual(parseJsonContent('{"intent":"question"}'), { intent: 'question' });
   } finally {
@@ -110,6 +112,52 @@ test('a browser TypeError caused by the timeout is reported as a timeout', async
       requestMistral({ model: 'main-model', temperature: 0.2, maxTokens: 4000, timeoutMs: 10, apiRoute: '/api/mistral' }, [{ role: 'user', content: 'Reply' }]),
       /Mistral request timed out/
     );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('truncated replies automatically retry with a larger token budget', async () => {
+  const originalFetch = globalThis.fetch;
+  const budgets = [];
+  globalThis.fetch = async (url, options) => {
+    const body = JSON.parse(options.body);
+    budgets.push(body.maxTokens);
+    const truncated = budgets.length === 1;
+    return new Response(JSON.stringify({
+      choices: [{ finish_reason: truncated ? 'length' : 'stop', message: { content: truncated ? '' : 'Complete reply' } }]
+    }), { status: 200 });
+  };
+  try {
+    const content = await requestMistralContent(
+      { model: 'main-model', temperature: 0.2, maxTokens: 1000, timeoutMs: 1000, apiRoute: '/api/mistral' },
+      [{ role: 'user', content: 'Reply' }],
+      { maxTokenCap: 4000 }
+    );
+    assert.equal(content, 'Complete reply');
+    assert.deepEqual(budgets, [1000, 2000]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('automatic expansion stops at the reviewed token cap', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '' } }] }), { status: 200 });
+  };
+  try {
+    await assert.rejects(
+      requestMistralContent(
+        { model: 'main-model', temperature: 0.2, maxTokens: 1000, timeoutMs: 1000, apiRoute: '/api/mistral' },
+        [{ role: 'user', content: 'Reply' }],
+        { maxTokenCap: 1000 }
+      ),
+      /automatic length limit/
+    );
+    assert.equal(calls, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }
