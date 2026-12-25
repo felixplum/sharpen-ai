@@ -1,30 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DEFAULT_SETTINGS, INTENT_MODEL, SCHEMA_VERSION } from '../public/core/constants.js';
+import { clarificationContext, hasPendingClarifications, questionContext } from '../public/core/context.js';
+import { exportChatMarkdown } from '../public/core/export.js';
 import {
-  DEFAULT_SETTINGS,
-  INTENT_MODEL,
-  SCHEMA_VERSION,
   addClarifyingQuestions,
   addQuestionToThread,
   answerClarifyingQuestion,
   applyRevision,
   artifactVersions,
-  clarificationContext,
   createArtifact,
   createChat,
-  createIntentMessages,
-  createQuestionMessages,
-  createReplyMessages,
-  createRevisionMessages,
-  exportChatMarkdown,
-  hasPendingClarifications,
-  isValidChat,
-  parseClarifyingQuestions,
-  parseGeneratedResponse,
-  parseIntent,
-  questionContext,
   removeThread
-} from '../public/core.js';
+} from '../public/core/model.js';
+import { parseClarifyingQuestions, parseGeneratedResponse, parseIntent } from '../public/core/parsing.js';
+import { createIntentMessages, createQuestionMessages, createReplyMessages, createRevisionMessages } from '../public/core/prompts.js';
+import { isValidChat } from '../public/core/validation.js';
 
 const NOW = '2026-12-24T12:00:00.000Z';
 

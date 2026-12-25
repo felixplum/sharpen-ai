@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check public/markdown.js && node --check public/core.js && node --check public/mistral.js && node --check public/app.js && node --check functions/api/mistral.js && node --check worker/index.js",
+    "check": "node scripts/check.js",
     "test": "node --test tests/*.test.js"
   }
 }

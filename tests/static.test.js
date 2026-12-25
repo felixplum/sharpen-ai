@@ -1,17 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DEFAULT_SETTINGS, INTENT_MODEL } from '../public/core.js';
-import { sanitizeSettings } from '../public/app.js';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DEFAULT_SETTINGS, INTENT_MODEL } from '../public/core/constants.js';
+import { sanitizeSettings } from '../public/store.js';
 
-const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
-const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-const core = readFileSync(new URL('../public/core.js', import.meta.url), 'utf8');
-const styles = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
+const files = readdirSync(publicDir, { recursive: true }).map(name => join(publicDir, name));
+const read = path => readFileSync(path, 'utf8');
+const js = files.filter(path => path.endsWith('.js')).map(read).join('\n');
+const css = files.filter(path => path.endsWith('.css')).map(read).join('\n');
+const html = read(join(publicDir, 'index.html'));
 
 test('HTML ids are unique and every static app reference resolves', () => {
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
-  const references = [...app.matchAll(/byId\('([^']+)'\)/g)].map(match => match[1]);
+  const references = [...js.matchAll(/byId\('([^']+)'\)/g)].map(match => match[1]);
   assert.deepEqual(ids.filter((id, index) => ids.indexOf(id) !== index), []);
   assert.deepEqual([...new Set(references.filter(id => !ids.includes(id)))], []);
 });
@@ -42,13 +46,12 @@ test('response length is automatic and saved overrides are ignored', () => {
   assert.equal(DEFAULT_SETTINGS.maxTokens, 4000);
   assert.equal(DEFAULT_SETTINGS.timeoutMs, 90000);
   assert.doesNotMatch(html, /settings-max-tokens|<label>Response length/);
-  assert.doesNotMatch(app, /settings-max-tokens/);
-  assert.match(app, /requestMistralContent/);
+  assert.doesNotMatch(js, /settings-max-tokens/);
+  assert.match(js, /requestMistralContent/);
 });
 
 test('browser code never handles authorization headers or API keys', () => {
-  assert.doesNotMatch(app, /Authorization|MISTRAL_API_KEY|apiKey/);
-  assert.doesNotMatch(core, /Authorization|MISTRAL_API_KEY|apiKey/);
+  assert.doesNotMatch(js, /Authorization|MISTRAL_API_KEY|apiKey/);
 });
 
 test('the chat controller imports cleanly without browser globals', async () => {
@@ -67,92 +70,91 @@ test('Workers Builds configuration matches the dashboard and contains no secret'
 });
 
 test('left rail buttons select units and keep the input open', () => {
-  assert.match(app, /renderSelectionRails\(document\.querySelector/);
-  assert.match(app, /rail\.dataset\.action = 'select-unit'/);
-  assert.match(app, /action === 'select-unit'/);
-  assert.match(app, /handleSelectionOutsidePointerDown/);
-  assert.match(app, /addEventListener\('contextmenu'/);
-  assert.match(app, /window\.addEventListener\('scroll', repositionSelectionPopover/);
-  assert.match(app, /popover\.contains\(document\.activeElement\)/);
-  assert.match(app, /focus\(\{ preventScroll: true \}\)/);
-  assert.match(styles, /\.selection-rail\s*\{/);
-  assert.match(styles, /\.selection-rail::before/);
-  assert.doesNotMatch(app, /selectionchange|annotationMode|toggleAnnotation|dragSelection|handleSelectionPointer|finishSelectionDrag|shouldStartElementDrag|suppressSelectionClick/);
-  assert.doesNotMatch(app, /window\.addEventListener\('scroll', hideSelectionPopover/);
+  assert.match(js, /renderSelectionRails\(document\.querySelector/);
+  assert.match(js, /rail\.dataset\.action = 'select-unit'/);
+  assert.match(js, /action === 'select-unit'/);
+  assert.match(js, /handleSelectionOutsidePointerDown/);
+  assert.match(js, /addEventListener\('contextmenu'/);
+  assert.match(js, /window\.addEventListener\('scroll', repositionSelectionPopover/);
+  assert.match(js, /popover\.contains\(document\.activeElement\)/);
+  assert.match(js, /focus\(\{ preventScroll: true \}\)/);
+  assert.match(css, /\.selection-rail\s*\{/);
+  assert.match(css, /\.selection-rail::before/);
+  assert.doesNotMatch(js, /selectionchange|annotationMode|toggleAnnotation|dragSelection|handleSelectionPointer|finishSelectionDrag|shouldStartElementDrag|suppressSelectionClick/);
+  assert.doesNotMatch(js, /window\.addEventListener\('scroll', hideSelectionPopover/);
   assert.doesNotMatch(html, /selection-bar|toggle-annotation|data-preset|Done annotating/);
-  assert.doesNotMatch(app, /contextmenu[\s\S]{0,180}preventDefault/);
+  assert.doesNotMatch(js, /contextmenu[\s\S]{0,180}preventDefault/);
 });
 
 test('one current reply is revised in place and older versions stay in history', () => {
-  assert.match(app, /applyRevision\(/);
-  assert.match(app, /artifactVersions\(/);
-  assert.match(app, /data-action="open-history"/);
+  assert.match(js, /applyRevision\(/);
+  assert.match(js, /artifactVersions\(/);
+  assert.match(js, /data-action="open-history"/);
   assert.match(html, /id="history-dialog"/);
-  assert.doesNotMatch(app, /toggle-changes|renderChanges|openChanges|sharpen-button/);
-  assert.doesNotMatch(styles, /change-before|change-after/);
+  assert.doesNotMatch(js, /toggle-changes|renderChanges|openChanges|sharpen-button/);
+  assert.doesNotMatch(css, /change-before|change-after/);
 });
 
 test('question conversations sit behind small toggleable note markers', () => {
-  assert.match(app, /thread-marker/);
-  assert.match(app, /data-action="toggle-thread"/);
-  assert.match(app, /openThreads/);
-  assert.match(app, /addQuestionToThread/);
-  assert.match(styles, /\.thread-card\s*\{/);
-  assert.match(styles, /\.thread-marker\s*\{/);
+  assert.match(js, /thread-marker/);
+  assert.match(js, /data-action="toggle-thread"/);
+  assert.match(js, /openThreads/);
+  assert.match(js, /addQuestionToThread/);
+  assert.match(css, /\.thread-card\s*\{/);
+  assert.match(css, /\.thread-marker\s*\{/);
 });
 
 test('regeneration is always available and never blocked by pending-answer state', () => {
-  assert.match(app, /data-action="regenerate"/);
-  assert.match(app, /Regenerate response/);
-  assert.match(app, /action === 'regenerate'/);
-  assert.match(app, /regenerateArtifact/);
-  assert.match(app, /thread-regenerate/);
-  assert.match(styles, /\.thread-regenerate\s*\{/);
-  assert.match(core, /thread\.appliedVersion = after\.version/);
-  assert.doesNotMatch(app, /Answer a clarifying question first/);
-  assert.doesNotMatch(app, /Regenerate with answers/);
+  assert.match(js, /data-action="regenerate"/);
+  assert.match(js, /Regenerate response/);
+  assert.match(js, /action === 'regenerate'/);
+  assert.match(js, /regenerateArtifact/);
+  assert.match(js, /thread-regenerate/);
+  assert.match(css, /\.thread-regenerate\s*\{/);
+  assert.match(js, /thread\.appliedVersion = after\.version/);
+  assert.doesNotMatch(js, /Answer a clarifying question first/);
+  assert.doesNotMatch(js, /Regenerate with answers/);
 });
 
 test('intent comes from Nano structured output rather than composer heuristics', () => {
   assert.equal(INTENT_MODEL, 'mistral-5-nano');
-  assert.match(app, /model: INTENT_MODEL/);
-  assert.match(app, /maxTokens: 256/);
-  assert.match(app, /reasoningEffort: 'low'/);
-  assert.match(app, /json: true/);
-  assert.match(core, /export function createIntentMessages/);
-  assert.match(core, /export function parseIntent/);
-  assert.doesNotMatch(app, /classifyComposer|classifyNote|\?\s*\\s\*\$\//);
+  assert.match(js, /model: INTENT_MODEL/);
+  assert.match(js, /maxTokens: 256/);
+  assert.match(js, /reasoningEffort: 'low'/);
+  assert.match(js, /json: true/);
+  assert.match(js, /export function createIntentMessages/);
+  assert.match(js, /export function parseIntent/);
+  assert.doesNotMatch(js, /classifyComposer|classifyNote|\?\s*\\s\*\$\//);
 });
 
 test('the composer has a compact empty height and resets after sending', () => {
-  assert.match(styles, /\.composer textarea\s*\{[^}]*height:\s*44px/s);
-  assert.match(styles, /\.composer textarea\s*\{[^}]*max-height:\s*120px/s);
-  assert.match(app, /function resetComposerHeight/);
-  assert.match(app, /if \(!byId\('composer-input'\)\.value\) resetComposerHeight\(\)/);
-  assert.doesNotMatch(app, /scrollHeight, 160/);
+  assert.match(css, /\.composer textarea\s*\{[^}]*height:\s*44px/s);
+  assert.match(css, /\.composer textarea\s*\{[^}]*max-height:\s*120px/s);
+  assert.match(js, /function resetComposerHeight/);
+  assert.match(js, /if \(!byId\('composer-input'\)\.value\) resetComposerHeight\(\)/);
+  assert.doesNotMatch(js, /scrollHeight, 160/);
 });
 
 test('element selection sends the surrounding element as explicit context', () => {
-  assert.match(app, /export function selectionContextForUnits/);
-  assert.match(app, /selectionContextForUnits\(content, \[unit\]\)/);
-  assert.match(app, /pendingSelection = selection/);
-  assert.match(core, /surroundingText: cleanText\(context\.surroundingText\)/);
+  assert.match(js, /export function selectionContextForUnits/);
+  assert.match(js, /selectionContextForUnits\(content, \[unit\]\)/);
+  assert.match(js, /pendingSelection = selection/);
+  assert.match(js, /surroundingText: cleanText\(context\.surroundingText\)/);
 });
 
 test('replies and clarifying questions arrive together in one validated response', () => {
-  assert.match(app, /parseGeneratedResponse/);
-  assert.match(app, /createReplyMessages\(settings, chat\.request\.text\), \{ json: true \}/);
-  assert.match(app, /existingQuestions: questionContext/);
-  assert.match(app, /addClarifyingQuestions/);
-  assert.match(app, /answerClarifyingQuestion/);
-  assert.match(app, /open-question/);
-  assert.match(core, /export function parseGeneratedResponse/);
-  assert.match(core, /"reply":string,"questions"/);
-  assert.match(core, /slice\(0, 10\)/);
-  assert.match(app, /open\.slice\(0, 3\)/);
-  assert.match(app, /open\.slice\(3\)/);
-  assert.match(styles, /\.thread-marker\.open-question/);
-  assert.match(styles, /\.question-more\s*\{/);
-  assert.doesNotMatch(app, /requestClarifyingQuestions|refreshClarifyingQuestions|createClarifyingQuestionMessages/);
-  assert.doesNotMatch(core, /createClarifyingQuestionMessages/);
+  assert.match(js, /parseGeneratedResponse/);
+  assert.match(js, /createReplyMessages\(store\.settings, chat\.request\.text\), \{ json: true \}/);
+  assert.match(js, /existingQuestions: questionContext/);
+  assert.match(js, /addClarifyingQuestions/);
+  assert.match(js, /answerClarifyingQuestion/);
+  assert.match(js, /open-question/);
+  assert.match(js, /export function parseGeneratedResponse/);
+  assert.match(js, /"reply":string,"questions"/);
+  assert.match(js, /slice\(0, 10\)/);
+  assert.match(js, /open\.slice\(0, 3\)/);
+  assert.match(js, /open\.slice\(3\)/);
+  assert.match(css, /\.thread-marker\.open-question/);
+  assert.match(css, /\.question-more\s*\{/);
+  assert.doesNotMatch(js, /requestClarifyingQuestions|refreshClarifyingQuestions|createClarifyingQuestionMessages/);
 });

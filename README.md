@@ -40,22 +40,50 @@ Change requests phrased as questions, such as “Could you shorten this?”, are
 ## Project structure
 
 ```text
+AGENTS.md                 Codebase map and conventions for AI agents
 public/
   index.html              Single-reply shell, floating selection field, and settings
   styles.css              Responsive light/dark reply, note, and composer UI
-  app.js                  Left-rail selection, Nano routing, threads, history, and persistence
-  core.js                 Living-reply model, prompts, intent parsing, and export
+  app.js                  Entry point: event wiring only
+  store.js                Shared state, persistence, and settings sanitizing
+  core/                   Pure domain logic
+    constants.js          Schema version, intent model, default settings
+    utils.js              Text, ID, and conversation helpers
+    model.js              Chat, reply, version, and note-thread operations
+    context.js            Clarifying-question context for model calls
+    prompts.js            Message builders for every model call
+    parsing.js            Model response parsing and validation
+    validation.js         Persisted-chat validation
+    export.js             Markdown export
+  ui/                     Rendering and DOM interaction
+    dom.js                Element lookup, toast, notices, busy state
+    render.js             Request, reply, and chat-index rendering
+    threads.js            Note threads and clarifying-question placement
+    selection.js          Left-rail selection and the floating comment field
+    history.js            Read-only version history dialog
+  flows/                  AI request flows
+    classify.js           Nano intent classification
+    reply.js              Initial reply generation
+    revise.js             Revisions and Regenerate response
+    annotate.js           Question-vs-feedback routing
+  events/                 Event handlers
+    actions.js            Click dispatch for data-action attributes
+    forms.js              Composer, selection, settings, and thread forms
   markdown.js             Safe Markdown parsing and rendering without runtime dependencies
   mistral.js              Same-origin browser client with per-call model overrides
 worker/
   index.js                Worker entry point: API route plus static-asset fallback
 functions/
   api/mistral.js          Shared proxy handlers and credential boundary
+scripts/
+  check.js                Syntax check for every JS file
 wrangler.jsonc            Workers Builds configuration; no secrets
 tests/                    Node built-in test suites
 .github/workflows/ci.yml  Syntax and regression checks
 package.json              Test commands; no runtime dependencies
 ```
+
+See [AGENTS.md](AGENTS.md) for the dependency rules between these modules and pointers from common tasks to the files they touch.
 
 ## Settings and uncertainty
 

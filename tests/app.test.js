@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyIntent, renderArtifact, renderRequest, renderSelectionRails, renderThreadCard, selectionContextForUnits, selectionRailUnits, splitOpenQuestions } from '../public/app.js';
-import { DEFAULT_SETTINGS, INTENT_MODEL, addClarifyingQuestions, answerClarifyingQuestion, applyRevision, createArtifact } from '../public/core.js';
+import { DEFAULT_SETTINGS, INTENT_MODEL } from '../public/core/constants.js';
+import { addClarifyingQuestions, answerClarifyingQuestion, applyRevision, createArtifact } from '../public/core/model.js';
+import { classifyIntent } from '../public/flows/classify.js';
+import { renderArtifact, renderRequest } from '../public/ui/render.js';
+import { renderSelectionRails, selectionContextForUnits, selectionRailUnits } from '../public/ui/selection.js';
+import { renderThreadCard, splitOpenQuestions } from '../public/ui/threads.js';
 
 function upstream(content, status = 200) {
   return new Response(JSON.stringify(status === 200 ? {
