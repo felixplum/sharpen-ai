@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createArtifact, createChat, exportChatMarkdown } from '../public/core.js';
+import { exportChatMarkdown } from '../public/core/export.js';
+import { createArtifact, createChat } from '../public/core/model.js';
 import { parseMarkdownElements, renderInlineMarkdown, renderMarkdown, renderMarkdownElement } from '../public/markdown.js';
 
 const NOW = '2026-12-24T12:00:00.000Z';
