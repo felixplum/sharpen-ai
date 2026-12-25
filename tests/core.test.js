@@ -130,6 +130,7 @@ test('initial reply messages request one combined Markdown reply and questions',
   const messages = createReplyMessages(DEFAULT_SETTINGS, 'Explain this');
   assert.match(messages[0].content, /"reply":string,"questions"/);
   assert.match(messages[0].content, /complete answer in Markdown/);
+  assert.match(messages[0].content, /reserve enough output tokens for the complete JSON object/);
   assert.match(messages[0].content, /Return 1 to 10 questions/);
   assert.deepEqual(JSON.parse(messages[1].content), { request: 'Explain this' });
 });
@@ -148,6 +149,7 @@ test('revision messages include the current reply, focus, feedback, and thread c
   assert.match(messages[0].content, /Stay as close as possible/);
   assert.match(messages[0].content, /"reply":string,"questions"/);
   assert.match(messages[0].content, /0 to 10 new, non-duplicate questions/);
+  assert.match(messages[0].content, /reserve enough output tokens for the complete JSON object/);
   assert.match(messages[0].content, /not a diff/);
   const payload = JSON.parse(messages[1].content);
   assert.equal(payload.originalRequest, 'Original request');
@@ -171,6 +173,7 @@ test('question messages answer without requesting a rewrite', () => {
     clarifications: [{ question: 'Which audience?', answer: 'Beginners', quote: '' }]
   });
   assert.match(messages[0].content, /Do not return the current reply or a revised version/);
+  assert.match(messages[0].content, /reserve enough output tokens for the complete answer/);
   const payload = JSON.parse(messages[1].content);
   assert.equal(payload.selectedText, null);
   assert.equal(payload.surroundingText, 'Whole surrounding element');
