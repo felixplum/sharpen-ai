@@ -13,7 +13,7 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 - Uses `mistral-5-nano` to classify each subsequent message as a question or feedback
 - Answers questions without changing the reply and keeps the conversation in a toggleable note thread
 - Includes up to ten high-impact clarifying questions in the same response as each reply or revision; the three highest-impact open questions stay visible and the rest are collapsible
-- Saves answers to proactive questions as soft preferences and provides an explicit Regenerate with answers action without changing the current version prematurely
+- Saves answers to proactive questions as soft preferences and keeps Regenerate response visible with or without pending answers
 - Manages response length automatically, retrying truncated main-model responses with a larger budget instead of asking the user to tune a setting
 - Places selection notes near the relevant passage and general notes at the top of the reply
 - Revises the complete reply in place when feedback is given, asking the model to stay as close as possible otherwise
@@ -26,10 +26,10 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 
 1. The first message in a new chat uses one combined main-model response flow returning both `reply` and `questions`; there is no separate question-generation phase. A truncated response is retried automatically with a larger budget.
 2. The combined response is validated before rendering. It can retain up to ten non-duplicate, impact-ranked clarifying questions. The three highest-impact open questions stay visible as `?` markers; additional open questions sit in a collapsible “Show more” disclosure. The first new question opens automatically.
-3. Answering a proactive question saves a soft preference and reveals Regenerate with answers in the thread and reply actions. It does not change the reply or version until that button is selected.
+3. Answering a proactive question saves a soft preference. Regenerate response stays visible in the thread and reply actions, including after earlier answers were applied, and the reply does not change until that button is selected.
 4. Every later composer, selection, or note-thread message is classified by Mistral 5 Nano. The classifier returns only `{"intent":"question"}` or `{"intent":"feedback"}` using structured JSON output, the API-compatible temperature of 1, low reasoning effort, and a bounded 256-token output budget.
 5. A question is answered by the configured main model using the original request, current reply, exact selection, complete surrounding element, and existing note conversation. The reply and its version number do not change.
-6. Feedback and Regenerate with answers use the combined main-model flow returning the complete revised `reply` and any new `questions` together. The prompt explicitly requires structural and semantic closeness except where the feedback requires a change. Answered proactive questions are included as soft preferences, and regeneration bypasses intent classification because the button is an explicit revision request.
+6. Feedback and Regenerate response use the combined main-model flow returning the complete revised `reply` and any new `questions` together. The prompt explicitly requires structural and semantic closeness except where the feedback requires a change. Answered proactive questions are included as soft preferences, and regeneration bypasses intent classification because the button is an explicit revision request.
 7. A successful revision replaces the current reply and moves the previous version into history. General feedback creates no inline note; selection feedback leaves a small note marker.
 8. If Nano returns invalid output or is unavailable, the app shows the error and preserves the user’s message. It never falls back to question-mark or keyword heuristics. A combined response missing its reply or questions list is rejected rather than silently dropping either part.
 

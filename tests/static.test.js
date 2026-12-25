@@ -101,14 +101,16 @@ test('question conversations sit behind small toggleable note markers', () => {
   assert.match(styles, /\.thread-marker\s*\{/);
 });
 
-test('answered questions expose an explicit regeneration action', () => {
+test('regeneration is always available and never blocked by pending-answer state', () => {
   assert.match(app, /data-action="regenerate"/);
+  assert.match(app, /Regenerate response/);
   assert.match(app, /action === 'regenerate'/);
   assert.match(app, /regenerateArtifact/);
-  assert.match(app, /hasPendingClarifications/);
   assert.match(app, /thread-regenerate/);
   assert.match(styles, /\.thread-regenerate\s*\{/);
   assert.match(core, /thread\.appliedVersion = after\.version/);
+  assert.doesNotMatch(app, /Answer a clarifying question first/);
+  assert.doesNotMatch(app, /Regenerate with answers/);
 });
 
 test('intent comes from Nano structured output rather than composer heuristics', () => {
