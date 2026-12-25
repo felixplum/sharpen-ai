@@ -9,14 +9,15 @@ export const DEFAULT_SETTINGS = {
   maxTokens: 4000,
   timeoutMs: 90000,
   jsonMode: true,
-  replyPrompt: 'Answer naturally and directly in the format that fits the request: ordinary prose, headings, lists, tables, code, or quotes. Use Markdown when it makes the answer clearer, and do not force a list. Ask a short clarifying question only when it would genuinely improve the answer.',
-  sharpenPrompt: 'Change only what the user’s notes require. Leave everything else exactly as it is. Never revive something the user removed unless you explain what changed.',
+  replyPrompt: 'Answer naturally and directly in the format that fits the request: ordinary prose, headings, lists, tables, code, or quotes. Use Markdown when it makes the answer clearer, and do not force a list. Provide the best complete answer with the available information, then suggest only a few high-impact follow-up questions when answers would materially improve it.',
+  sharpenPrompt: 'Change only what the user’s notes require or what their answered follow-up questions would gently improve. Leave everything else exactly as it is. Treat answers as preferences, not commands, and never revive something the user removed unless you explain what changed.',
   questionPrompt: 'Answer the follow-up using the selected text and the notes already applied. If the answer conflicts with a note, say so instead of ignoring it.'
 };
 
-const REPLY_FORMAT = `Return only a JSON object with {"blocks":[...],"questions":[...]}. Each block is {"kind":"paragraph"|"sentence"|"bullet"|"heading"|"list"|"table"|"code"|"quote"|"markdown","text":string,"group":number|null,"confidence":number,"dependencies":string[]}. Choose the format that fits the answer instead of forcing a list. Use paragraph for ordinary prose; its sentences will be individually annotatable. Use one heading, list, table, code, quote, or markdown block per complete Markdown element so that element can be annotated as a whole. Table text must be a valid Markdown table, list text must contain Markdown list items, and code text must contain only the code. Inline Markdown is allowed in prose and headings. Give sentences in the same paragraph the same group number; other elements use a null group. Dependencies are the people, facts, claims, or earlier block ids needed to edit the text later. Confidence is from 0 to 1 and is only used to find statements that may need checking. Questions are optional and use {"blockIndex":number,"question":string,"affectedBlockIndices":number[],"check":boolean}. Set check to true when you should verify the claim rather than ask the user. Do not return ids, statuses, titles, summaries, or chat prose outside the JSON object. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.`;
-const SHARPEN_FORMAT = `Return only a JSON object with {"edits":[...],"additions":[...],"questions":[...]}. Edits use {"blockId":string,"noteId":string,"reason":string,"text"?:string,"kind"?:"sentence"|"bullet"|"heading"|"list"|"table"|"code"|"quote"|"markdown","group"?:number|null,"confidence"?:number,"dependencies"?:string[]}. Additions use {"noteId":string,"reason":string,"text":string,"kind":"sentence"|"bullet"|"heading"|"list"|"table"|"code"|"quote"|"markdown","group":number|null,"confidence":number,"dependencies":string[],"replacesRemovedId"?:string,"resurrectionReason"?:string}. Use sentence for prose edits and keep a complete Markdown element together when editing its kind. Questions use {"blockId":string,"question":string,"affectedBlockIds":string[],"check":boolean}. Edit only editableBlocks. Never edit protectedBlocks or removed blocks. Never change status. Do not return unsupplied blocks. Every reason must explain the connection between the note and the change. Add blocks only when additionsAllowed is true. If an addition overlaps removedRegister, omit it or provide replacesRemovedId and resurrectionReason. When replacementRequests is non-empty, create at least minimumAdditions completely new additions for every entry using its noteId and kind. Return each new item as a separate addition of the requested kind. Every addition must satisfy all constraints expressed in the entry's instruction and contain the finished substitute item itself, not instructions to search, a question, or commentary about the task. Never edit the criticized block, merely negate or append the criticism, discuss or defend the original, or propose the same item again. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.`;
+const REPLY_FORMAT = `Return only a JSON object with {"blocks":[...],"questions":[...]}. Each block is {"kind":"paragraph"|"sentence"|"bullet"|"heading"|"list"|"table"|"code"|"quote"|"markdown","text":string,"group":number|null,"confidence":number,"dependencies":string[]}. Choose the format that fits the answer instead of forcing a list. Use paragraph for ordinary prose; its sentences will be individually annotatable. Use one heading, list, table, code, quote, or markdown block per complete Markdown element so that element can be annotated as a whole. Table text must be a valid Markdown table, list text must contain Markdown list items, and code text must contain only the code. Inline Markdown is allowed in prose and headings. Give sentences in the same paragraph the same group number; other elements use a null group. Dependencies are the people, facts, claims, or earlier block ids needed to edit the text later. Confidence is from 0 to 1 and is only used to find statements that may need checking. First provide the best complete answer possible with the available information. Then return 0 to 10 follow-up questions only when answers would materially improve that answer; aim for the few highest-impact unknowns rather than exhaustively covering preferences. Questions use {"blockIndex":number|null,"question":string,"affectedBlockIndices":number[],"check":boolean,"impact":number,"options":string[]}. Use blockIndex null and an empty affectedBlockIndices for a question about the whole reply; otherwise identify the relevant blocks. Impact is an integer from 1 to 10 estimating how much the answer would improve the result, not the number of affected blocks. Sort questions by descending impact. Options contains 2 to 5 short preset answers when choices would make answering easier, otherwise an empty array; the user can always supply a custom answer. Do not ask about information already supplied, trivial details, or things that would not change the result. Set check to true only when you should verify a claim rather than ask the user. Do not return ids, statuses, titles, summaries, or chat prose outside the JSON object. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.`;
+const SHARPEN_FORMAT = `Return only a JSON object with {"edits":[...],"additions":[...],"questions":[...]}. Edits use {"blockId":string,"noteId":string,"reason":string,"text"?:string,"kind"?:"sentence"|"bullet"|"heading"|"list"|"table"|"code"|"quote"|"markdown","group"?:number|null,"confidence"?:number,"dependencies"?:string[]}. Additions use {"noteId":string,"reason":string,"text":string,"kind":"sentence"|"bullet"|"heading"|"list"|"table"|"code"|"quote"|"markdown","group":number|null,"confidence":number,"dependencies":string[],"replacesRemovedId"?:string,"resurrectionReason"?:string}. The noteId must reference an id from notes or a pendingApplication softConstraints entry. Use sentence for prose edits and keep a complete Markdown element together when editing its kind. Questions use {"blockId":string|null,"question":string,"affectedBlockIds":string[],"check":boolean,"impact":number,"options":string[]} and follow the same 0-to-10, high-impact, preset-option guidance as initial replies. Edit only editableBlocks. Never edit protectedBlocks or removed blocks. Never change status. Do not return unsupplied blocks. Every reason must explain the connection between the note or soft constraint and the change. Soft constraints are preferences, not commands: accommodate them when they improve the reply, but never let them override explicit notes, newer instructions, protected text, or removed text. Add blocks only when additionsAllowed is true. If an addition overlaps removedRegister, omit it or provide replacesRemovedId and resurrectionReason. When replacementRequests is non-empty, create at least minimumAdditions completely new additions for every entry using its noteId and kind. Return each new item as a separate addition of the requested kind. Every addition must satisfy all constraints expressed in the entry's instruction and contain the finished substitute item itself, not instructions to search, a question, or commentary about the task. Never edit the criticized block, merely negate or append the criticism, discuss or defend the original, or propose the same item again. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.`;
 const FOLLOWUP_FORMAT = 'Return only a JSON object with {"answer":string,"conflicts":[{"noteId":string,"note":string}]}. Do not rewrite the reply. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.';
+const SOFT_CONSTRAINT_PROMPT = 'Answered follow-up questions in clarifications or softConstraints are soft preferences. Use them when relevant to improve the result, but do not mention them, treat skipped questions as answers, or let them override newer explicit instructions.';
 const BLOCK_KINDS = new Set(['sentence', 'bullet', 'heading', 'list', 'table', 'code', 'quote', 'markdown']);
 let fallbackCounter = 0;
 
@@ -134,27 +135,72 @@ function expandRawBlocks(rawBlocks) {
 
 function normalizeQuestion(raw, blocks, idFactory, index = 0) {
   raw = raw && typeof raw === 'object' ? raw : {};
+  const wholeReply = raw.blockId === null || raw.blockIndex === null;
   const blockId = blocks.some(block => block.id === raw.blockId)
     ? raw.blockId
-    : blocks[Number.isInteger(raw.blockIndex) ? raw.blockIndex : 0]?.id || blocks[0]?.id;
+    : wholeReply ? null : blocks[Number.isInteger(raw.blockIndex) ? raw.blockIndex : 0]?.id || blocks[0]?.id;
   const affected = Array.isArray(raw.affectedBlockIds)
     ? raw.affectedBlockIds
     : Array.isArray(raw.affectedBlockIndices)
       ? raw.affectedBlockIndices.map(blockIndex => blocks[blockIndex]?.id).filter(Boolean)
       : blockId ? [blockId] : [];
   const affectedBlockIds = [...new Set(affected.filter(id => blocks.some(block => block.id === id)))];
+  const numericImpact = Number(raw.impact);
+  const metadata = raw.metadata && typeof raw.metadata === 'object' ? clone(raw.metadata) : {};
+  const annotation = raw.source === 'annotation' || Boolean(metadata.escalationBlockId || metadata.undecided);
   return {
     id: idFactory(`question-${index + 1}`),
     kind: raw.check === true ? 'check' : 'user',
+    source: annotation ? 'annotation' : raw.check === true ? 'check' : 'clarification',
     blockId: blockId || null,
     question: cleanText(raw.question, 'Could you clarify this?'),
     status: 'open',
     answer: '',
     affectedBlockIds,
-    impact: affectedBlockIds.length,
+    impact: Number.isFinite(numericImpact) ? Math.min(10, Math.max(0, Math.round(numericImpact))) : Math.min(10, affectedBlockIds.length),
+    options: uniqueStrings(raw.options).slice(0, 5).map(option => option.slice(0, 160)),
+    appliedStep: null,
     shaky: false,
-    metadata: raw.metadata && typeof raw.metadata === 'object' ? clone(raw.metadata) : {}
+    metadata
   };
+}
+
+function responseQuestions(response, blocks, idFactory, indexOffset = 0) {
+  if (!Array.isArray(response?.questions)) return [];
+  return response.questions.map((question, index) => normalizeQuestion(question, blocks, idFactory, indexOffset + index)).sort((a, b) => b.impact - a.impact).slice(0, 10);
+}
+
+function isClarification(question) {
+  return question.kind !== 'check' && question.source !== 'annotation' && !question.metadata?.escalationBlockId && !question.metadata?.undecided;
+}
+
+function clarificationContext(answer) {
+  return answer.questions.filter(question => isClarification(question) && question.status === 'resolved' && cleanText(question.answer)).map(question => ({
+    id: question.id,
+    question: question.question,
+    answer: cleanText(question.answer),
+    affectedBlockIds: clone(question.affectedBlockIds || []),
+    affectedText: (question.affectedBlockIds || []).map(blockId => answer.blocks.find(block => block.id === blockId)).filter(block => block && block.status !== 'rejected').map(block => block.text),
+    impact: Number(question.impact) || 0,
+    constraintStrength: 'soft'
+  }));
+}
+
+export function createClarificationNotes(answer) {
+  return answer.questions.filter(question => isClarification(question) && question.status === 'resolved' && cleanText(question.answer) && question.appliedStep == null).map(question => ({
+    id: question.id,
+    questionId: question.id,
+    blockIds: clone(question.affectedBlockIds || []),
+    text: cleanText(question.answer),
+    question: question.question,
+    impact: Number(question.impact) || 0,
+    types: ['direction'],
+    verdict: null,
+    status: 'pending',
+    createdStep: answer.step,
+    createdAt: question.resolvedAt || answer.updatedAt,
+    appliedStep: null
+  }));
 }
 
 function responseBlocks(response) {
@@ -198,7 +244,7 @@ export function bootstrapAnswer(response, options = {}) {
     updatedAt: now,
     blocks,
     notes: [],
-    questions: Array.isArray(response?.questions) ? response.questions.slice(0, 30).map((question, index) => normalizeQuestion(question, blocks, idFactory, index)) : [],
+    questions: responseQuestions(response, blocks, idFactory),
     replies: [],
     removedRegister: blocks.filter(block => block.status === 'rejected').map(block => ({ blockId: block.id, text: block.text, reason: 'Removed in the initial reply', noteId: null, reacceptedStep: null })),
     metrics: { sharpenSteps: 0, blockedResurrections: 0, conservationDrift: 0 },
@@ -266,11 +312,11 @@ export function computeClosure(answer, notes) {
   for (const note of notes) {
     const classification = classifyNote(note.text);
     const types = new Set(note.types?.length ? note.types : classification.types);
-    const verdict = note.verdict || classification.verdict;
+    const verdict = note.questionId ? null : note.verdict || classification.verdict;
     const targets = (note.blockIds || []).filter(blockId => blockById.has(blockId));
     touched = new Set();
     allowRemoved = types.has('evaluation') && verdict === 'positive';
-    const escalationRisk = types.has('structure') || types.has('correction') || verdict === 'negative' || (types.has('direction') && !targets.length);
+    const escalationRisk = !note.questionId && (types.has('structure') || types.has('correction') || verdict === 'negative' || (types.has('direction') && !targets.length));
     if (types.has('structure')) {
       answer.blocks.filter(block => block.status !== 'rejected').forEach(block => add(block.id));
       additionAllowed = true;
@@ -317,6 +363,7 @@ export function computeClosure(answer, notes) {
 
 function getReplacementRequests(notes, answer) {
   return notes.flatMap(note => {
+    if (note.questionId) return [];
     const classification = classifyNote(note.text);
     const types = note.types?.length ? note.types : classification.types;
     const verdict = note.verdict || classification.verdict;
@@ -328,16 +375,20 @@ function getReplacementRequests(notes, answer) {
 }
 
 export function createSharpenContext(answer, notes, closure) {
-  const verdictTargetIds = new Set(notes.filter(note => (note.types || []).includes('evaluation')).flatMap(note => note.blockIds || []));
+  const instructionNotes = notes.filter(note => !note.questionId);
+  const constraintNotes = notes.filter(note => note.questionId);
+  const verdictTargetIds = new Set(instructionNotes.filter(note => (note.types || []).includes('evaluation')).flatMap(note => note.blockIds || []));
   const closureBlocks = closure.blockIds.map(blockId => answer.blocks.find(block => block.id === blockId)).filter(Boolean);
+  const pendingConstraintIds = new Set(constraintNotes.map(note => note.questionId));
   return {
     editableBlocks: closureBlocks.filter(block => block.status === 'proposed' && !verdictTargetIds.has(block.id)).map(contextBlock),
     protectedBlocks: closureBlocks.filter(block => block.status !== 'rejected' && (block.status === 'kept' || verdictTargetIds.has(block.id))).map(contextBlock),
     removedBlocksExcluded: true,
-    notes: clone(notes),
+    notes: clone(instructionNotes),
+    softConstraints: clarificationContext(answer).map(constraint => ({ ...constraint, pendingApplication: pendingConstraintIds.has(constraint.id) })),
     removedRegister: clone(answer.removedRegister),
     additionsAllowed: closure.additionAllowed,
-    replacementRequests: getReplacementRequests(notes, answer),
+    replacementRequests: getReplacementRequests(instructionNotes, answer),
     closureBlockIds: [...closure.blockIds]
   };
 }
@@ -362,21 +413,23 @@ export function createReplyMessages(settings, chat, userMessageId) {
   if (messageIndex < 0) throw new Error('Message not found.');
   const history = chat.messages.slice(Math.max(0, messageIndex - 11), messageIndex + 1).map(message => {
     if (message.role === 'user') return { role: 'user', text: message.text };
+    const clarifications = clarificationContext(message);
     return {
       role: 'assistant',
       text: message.blocks.filter(block => block.status !== 'rejected').map(block => block.text).join('\n\n'),
-      appliedNotes: message.notes.filter(note => note.status === 'applied').map(note => note.text)
+      appliedNotes: message.notes.filter(note => note.status === 'applied').map(note => note.text),
+      ...(clarifications.length ? { clarifications } : {})
     };
   });
   return [
-    { role: 'system', content: `${settings.replyPrompt}\n\n${REPLY_FORMAT}` },
+    { role: 'system', content: `${settings.replyPrompt}\n\n${SOFT_CONSTRAINT_PROMPT}\n\n${REPLY_FORMAT}` },
     { role: 'user', content: JSON.stringify({ messages: history, instruction: 'Reply to the latest user message.' }) }
   ];
 }
 
 export function createSharpenMessages(settings, context) {
   return [
-    { role: 'system', content: `${settings.sharpenPrompt}\n\n${SHARPEN_FORMAT}` },
+    { role: 'system', content: `${settings.sharpenPrompt}\n\n${SOFT_CONSTRAINT_PROMPT}\n\n${SHARPEN_FORMAT}` },
     { role: 'user', content: JSON.stringify(context) }
   ];
 }
@@ -406,10 +459,13 @@ export function createFollowupMessages(settings, context) {
   ];
 }
 
-function addQuestion(answer, raw, idFactory, index) {
-  const question = normalizeQuestion(raw, answer.blocks, idFactory, answer.questions.length + index);
+function pushQuestion(answer, question) {
   const duplicate = answer.questions.some(existing => existing.status === 'open' && existing.question === question.question && existing.blockId === question.blockId);
   if (!duplicate) answer.questions.push(question);
+}
+
+function addQuestion(answer, raw, idFactory, index) {
+  pushQuestion(answer, normalizeQuestion(raw, answer.blocks, idFactory, answer.questions.length + index));
 }
 
 function addClosureQuestions(answer, closure, notes, idFactory) {
@@ -439,6 +495,16 @@ function markNotesApplied(answer, notes, step) {
   }
 }
 
+function markClarificationsApplied(answer, notes, step, createdAt) {
+  for (const note of notes) {
+    if (!note.questionId) continue;
+    const question = answer.questions.find(candidate => candidate.id === note.questionId);
+    if (!question || question.status !== 'resolved') continue;
+    question.appliedStep = step;
+    question.appliedAt = createdAt;
+  }
+}
+
 function flagShakyQuestions(answer, removedBlockId) {
   for (const question of answer.questions) {
     if (question.status !== 'open') continue;
@@ -450,6 +516,7 @@ function applyExplicitVerdicts(answer, notes, step, createdAt) {
   const changes = [];
   const lockedBlockIds = new Set();
   for (const note of notes) {
+    if (note.questionId) continue;
     const classification = classifyNote(note.text);
     const types = new Set(note.types?.length ? note.types : classification.types);
     const verdict = note.verdict || classification.verdict;
@@ -577,7 +644,7 @@ export function applySharpenResponse(answer, notes, response, closure, options =
     if (rewrite) {
       block.resurfacedNotes = answer.notes.filter(note => note.status === 'applied' && (note.blockIds || []).includes(block.id)).slice(-5).map(note => ({ id: note.id, text: note.text, types: note.types }));
     }
-    const note = answer.notes.find(candidate => candidate.id === edit.noteId);
+    const note = notes.find(candidate => candidate.id === edit.noteId);
     changes.push({ noteId: edit.noteId, noteText: note?.text || 'Your note', blockId: block.id, changeType: rewrite ? 'rewrite' : 'edit', before: previous, after: snapshotBlock(block), reason: cleanText(edit.reason) });
   }
   const additions = response.additions || [];
@@ -589,7 +656,7 @@ export function applySharpenResponse(answer, notes, response, closure, options =
     if (!closure.additionAllowed) throw new Error('New text was not requested.');
     if (!noteIds.has(addition.noteId)) throw new Error('An addition has no valid note.');
     if (!cleanText(addition.reason) || !cleanText(addition.text)) throw new Error('An addition is missing text or a reason.');
-    const note = answer.notes.find(candidate => candidate.id === addition.noteId);
+    const note = notes.find(candidate => candidate.id === addition.noteId);
     if (replacementNoteIds.has(addition.noteId) && note && overlapScore(note.text, addition.text) >= 0.8) throw new Error('A replacement merely repeats the note instead of providing a new item.');
     const requestedKind = addition.kind === 'paragraph' || addition.kind === 'prose' ? 'sentence' : addition.kind;
     const kind = BLOCK_KINDS.has(requestedKind) ? requestedKind : 'sentence';
@@ -622,13 +689,16 @@ export function applySharpenResponse(answer, notes, response, closure, options =
     const replacements = changes.filter(change => change.noteId === request.noteId && change.changeType === 'addition' && (!request.kind || change.after.kind === request.kind));
     if (replacements.length < request.minimumAdditions) throw new Error(`No completely new replacement was returned for “${request.instruction}”.`);
   }
-  if (Array.isArray(response.questions)) response.questions.slice(0, 30).forEach((question, index) => addQuestion(after, question, idFactory, index));
+  responseQuestions(response, after.blocks, idFactory, after.questions.length).forEach(question => pushQuestion(after, question));
   addClosureQuestions(after, closure, notes, idFactory);
   markNotesApplied(after, notes, after.step);
+  markClarificationsApplied(after, notes, after.step, now);
   after.metrics.sharpenSteps += 1;
   after.metrics.blockedResurrections += blockedResurrections;
   assertConservation(before, after, closure, notes);
-  after.versions.push(makeVersion(after, changes, changes.length ? 'Reply sharpened.' : 'No changes were needed.', now, warnings));
+  const onlyClarifications = notes.length > 0 && notes.every(note => note.questionId);
+  const versionNote = changes.length ? onlyClarifications ? 'Reply improved with your answers.' : 'Reply sharpened.' : onlyClarifications ? 'Your answers were considered; no changes were needed.' : 'No changes were needed.';
+  after.versions.push(makeVersion(after, changes, versionNote, now, warnings));
   return { answer: after, changes, closure, warnings, metrics: { blockedResurrections } };
 }
 
@@ -637,13 +707,14 @@ export function answerQuestion(answer, questionId, answerText, options = {}) {
   const after = clone(answer);
   const question = after.questions.find(candidate => candidate.id === questionId);
   if (!question) throw new Error('Question not found.');
+  if (question.status !== 'open') throw new Error('This question is already closed.');
   if (!cleanText(answerText)) throw new Error('Write an answer first.');
   question.status = 'resolved';
   question.answer = cleanText(answerText);
   question.resolvedAt = now;
   after.step += 1;
   after.updatedAt = now;
-  const changes = [{ noteId: null, noteText: 'Your answer', changeType: 'answer', questionId, before: null, after: { text: question.answer }, reason: 'Added directly to the reply.' }];
+  const changes = [{ noteId: null, noteText: 'Your answer', changeType: 'answer', questionId, before: null, after: { text: question.answer }, reason: 'Saved as a soft preference for the next revision.' }];
   after.versions.push(makeVersion(after, changes, 'Question answered.', now));
   return after;
 }
@@ -654,6 +725,17 @@ export function markQuestionUnresolved(answer, questionId) {
   if (!question) throw new Error('Question not found.');
   question.status = 'unresolved';
   question.residualUncertainty = 'low confidence';
+  return after;
+}
+
+export function skipQuestion(answer, questionId, options = {}) {
+  const after = clone(answer);
+  const question = after.questions.find(candidate => candidate.id === questionId);
+  if (!question) throw new Error('Question not found.');
+  if (question.status !== 'open') throw new Error('This question is already closed.');
+  question.status = 'skipped';
+  question.skippedAt = options.now || new Date().toISOString();
+  after.updatedAt = question.skippedAt;
   return after;
 }
 
@@ -741,7 +823,7 @@ export function exportChatMarkdown(chat) {
     lines.push('');
     for (const note of message.notes) lines.push(`> Note: ${note.text}`);
     for (const reply of message.replies) lines.push(`> Follow-up: ${reply.question}`, `> ${reply.answer}`);
-    for (const question of message.questions) lines.push(`> Question: ${question.question}${question.answer ? ` — ${question.answer}` : ''}`);
+    for (const question of message.questions) lines.push(`> Question: ${question.question}${question.answer ? ` — ${question.answer}` : question.status === 'skipped' ? ' — Skipped' : ''}`);
     if (message.notes.length || message.replies.length || message.questions.length) lines.push('');
   }
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;

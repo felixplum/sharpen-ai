@@ -12,13 +12,16 @@ import {
   classifyNote,
   computeClosure,
   createChat,
+  createClarificationNotes,
   createFollowupContext,
   createReplyMessages,
   createSharpenContext,
+  createSharpenMessages,
   exportChatMarkdown,
   markQuestionUnresolved,
   moveFollowup,
-  sharpenWithoutNotes
+  sharpenWithoutNotes,
+  skipQuestion
 } from '../public/core.js';
 
 const NOW = '2026-12-24T12:00:00.000Z';
@@ -78,6 +81,29 @@ test('ordinary prose and bullets share one generic reply model', () => {
   assert.equal(answer.questions[0].impact, 2);
   assert.equal(answer.questions[1].kind, 'check');
   assert.equal(answer.versions.length, 1);
+});
+
+test('clarifications support whole-reply scope, impact, presets, and a ten-question cap', () => {
+  const answer = bootstrapAnswer({
+    blocks: [{ kind: 'sentence', group: 0, text: 'A complete starting answer.' }],
+    questions: Array.from({ length: 12 }, (_, index) => ({
+      blockIndex: null,
+      question: `Question ${index + 1}?`,
+      affectedBlockIndices: [],
+      check: false,
+      impact: [1, 3, 2, 5, 4, 7, 6, 9, 8, 1, 1, 10][index],
+      options: ['One', 'Two', 'Two', 'Three', 'Four', 'Five', 'Six']
+    }))
+  }, options());
+  assert.equal(answer.questions.length, 10);
+  assert.equal(answer.questions[0].blockId, null);
+  assert.deepEqual(answer.questions[0].affectedBlockIds, []);
+  assert.equal(answer.questions[0].source, 'clarification');
+  assert.equal(answer.questions[0].question, 'Question 12?');
+  assert.equal(answer.questions[0].impact, 10);
+  assert.equal(answer.questions[9].impact, 1);
+  assert.deepEqual(answer.questions[0].options, ['One', 'Two', 'Three', 'Four', 'Five']);
+  assert.equal(answer.questions[0].appliedStep, null);
 });
 
 test('paragraph input is split into selectable sentences in the same paragraph', () => {
@@ -285,6 +311,87 @@ test('question answers are immediate and unchecked questions remain visible', ()
   const unresolved = markQuestionUnresolved(answered, answered.questions[1].id);
   assert.equal(unresolved.questions[1].status, 'unresolved');
   assert.equal(unresolved.questions[1].residualUncertainty, 'low confidence');
+});
+
+test('answered clarifications are soft context and skipped questions are excluded', () => {
+  const { answer, opts } = fixture();
+  const clarification = answer.questions[0];
+  answer.questions.push({
+    ...JSON.parse(JSON.stringify(clarification)),
+    id: 'question-skipped',
+    question: 'Should this skipped preference be used?',
+    status: 'open',
+    answer: ''
+  });
+  const answered = answerQuestion(answer, clarification.id, 'Start with the light reactions.', opts);
+  const skipped = skipQuestion(answered, 'question-skipped', opts);
+  const notes = createClarificationNotes(skipped);
+  assert.deepEqual(notes.map(note => note.questionId), [clarification.id]);
+  assert.equal(notes[0].text, 'Start with the light reactions.');
+  assert.equal(skipped.questions.find(question => question.id === 'question-skipped').status, 'skipped');
+
+  const chat = createChat('Explain photosynthesis', opts);
+  chat.messages.push(skipped);
+  const followup = { id: 'user-followup', role: 'user', text: 'Continue.', createdAt: NOW };
+  chat.messages.push(followup);
+  const replyMessages = createReplyMessages(DEFAULT_SETTINGS, chat, followup.id);
+  const replyContext = JSON.parse(replyMessages[1].content);
+  const assistant = replyContext.messages.find(message => message.role === 'assistant');
+  assert.equal(assistant.clarifications.length, 1);
+  assert.equal(assistant.clarifications[0].constraintStrength, 'soft');
+  assert.equal(assistant.clarifications[0].answer, 'Start with the light reactions.');
+  assert.equal(JSON.stringify(replyContext).includes('skipped preference'), false);
+  assert.match(replyMessages[0].content, /soft preferences/);
+
+  const closure = computeClosure(skipped, notes);
+  const context = createSharpenContext(skipped, notes, closure);
+  assert.deepEqual(context.notes, []);
+  assert.equal(context.softConstraints.length, 1);
+  assert.equal(context.softConstraints[0].pendingApplication, true);
+  const sharpenMessages = createSharpenMessages(DEFAULT_SETTINGS, context);
+  assert.match(sharpenMessages[0].content, /not commands/);
+  assert.equal(sharpenMessages[1].content.includes('skipped preference'), false);
+
+  const targetId = clarification.affectedBlockIds[0];
+  const result = applySharpenResponse(skipped, notes, {
+    edits: [{ blockId: targetId, noteId: clarification.id, reason: 'Use the stated preference.', text: 'Start with the light reactions.' }],
+    additions: [],
+    questions: []
+  }, closure, opts);
+  assert.equal(result.answer.blocks.find(block => block.id === targetId).text, 'Start with the light reactions.');
+  assert.equal(result.answer.questions.find(question => question.id === clarification.id).appliedStep, result.answer.step);
+  assert.deepEqual(createClarificationNotes(result.answer), []);
+  assert.equal(skipped.blocks.find(block => block.id === targetId).text, 'Photosynthesis converts light into chemical energy.');
+});
+
+test('soft preferences do not unlock kept text or create annotation escalations', () => {
+  const { answer, opts } = keptFixture();
+  const clarification = answer.questions[0];
+  clarification.blockId = null;
+  clarification.affectedBlockIds = [];
+  const answered = answerQuestion(answer, clarification.id, 'Keep the explanation concise.', opts);
+  const notes = createClarificationNotes(answered);
+  const closure = computeClosure(answered, notes);
+  const context = createSharpenContext(answered, notes, closure);
+  assert.equal(closure.additionAllowed, true);
+  assert.deepEqual(closure.escalationBlockIds, []);
+  assert.equal(context.protectedBlocks.some(block => block.id === answer.blocks[0].id), true);
+  assert.equal(context.editableBlocks.some(block => block.id === answer.blocks[0].id), false);
+});
+
+test('soft answer wording never becomes a keep or remove instruction', () => {
+  for (const text of ['Keep this', 'Remove this']) {
+    const { answer, opts } = fixture();
+    const clarification = answer.questions[0];
+    const answered = answerQuestion(answer, clarification.id, text, opts);
+    const notes = createClarificationNotes(answered);
+    const closure = computeClosure(answered, notes);
+    const statuses = answered.blocks.map(block => block.status);
+    const result = applySharpenResponse(answered, notes, { edits: [], additions: [], questions: [] }, closure, opts);
+    assert.deepEqual(result.answer.blocks.map(block => block.status), statuses);
+    assert.deepEqual(result.answer.notes, []);
+    assert.equal(result.changes.length, 0);
+  }
 });
 
 test('follow-ups use selected text without chat transcript or pending notes', () => {

@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { requestSharpenResult } from '../public/app.js';
 import {
   DEFAULT_SETTINGS,
+  answerQuestion,
   bootstrapAnswer,
   classifyNote,
   computeClosure,
+  createClarificationNotes,
   createSharpenContext
 } from '../public/core.js';
 
@@ -143,6 +145,43 @@ test('a second bad generic replacement leaves the original answer and note untou
     assert.equal(calls, 2);
     assert.equal(JSON.stringify(answer), before);
     assert.equal(answer.notes[0].status, 'pending');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('a clarification-only revision sends soft constraints without replacement validation', async () => {
+  let counter = 0;
+  const options = { idFactory: prefix => `${prefix}-${++counter}`, now: '2026-12-24T12:00:00.000Z' };
+  const initial = bootstrapAnswer({
+    blocks: [{ kind: 'sentence', group: 0, text: 'A starting answer.', confidence: 0.8, dependencies: [] }],
+    questions: [{ blockIndex: 0, question: 'Which depth?', affectedBlockIndices: [0], check: false, impact: 9, options: ['Brief', 'Detailed'] }]
+  }, options);
+  const question = initial.questions[0];
+  const answer = answerQuestion(initial, question.id, 'Brief', options);
+  const notes = createClarificationNotes(answer);
+  const closure = computeClosure(answer, notes);
+  const context = createSharpenContext(answer, notes, closure);
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, request) => {
+    requests.push(JSON.parse(request.body));
+    return upstream({
+      edits: [{ blockId: answer.blocks[0].id, noteId: question.id, reason: 'The answer requests a brief reply.', text: 'A brief answer.' }],
+      additions: [],
+      questions: []
+    });
+  };
+  try {
+    const result = await requestSharpenResult(settings(), answer, notes, closure, context);
+    assert.equal(requests.length, 1);
+    const sentContext = JSON.parse(requests[0].messages[1].content);
+    assert.deepEqual(sentContext.notes, []);
+    assert.equal(sentContext.softConstraints[0].answer, 'Brief');
+    assert.equal(sentContext.softConstraints[0].constraintStrength, 'soft');
+    assert.equal(sentContext.softConstraints[0].pendingApplication, true);
+    assert.equal(result.answer.blocks[0].text, 'A brief answer.');
+    assert.deepEqual(createClarificationNotes(result.answer), []);
   } finally {
     globalThis.fetch = originalFetch;
   }

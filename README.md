@@ -14,7 +14,9 @@ The interface is a single clean chat column. It does not expose the underlying d
 - Applies keep/remove choices locally and revises other text only after **Sharpen reply**
 - Shows only the current reply in the conversation; earlier versions are available in an on-demand, read-only history viewer
 - Attaches follow-up answers to the selected text without rewriting it
-- Surfaces clarifying questions inline and accepts answers in place
+- Generates up to 10 impact-ranked clarifying questions, with preset or custom answers and a Skip choice
+- Keeps only the top three open questions visible in a collapsible inline panel
+- Applies answered questions as soft preferences through **Improve reply** and later chat context
 - Saves chats and settings in browser local storage
 - Exports a chat as Markdown
 
@@ -84,9 +86,9 @@ The UI uses plain language and labels every default as a starting point rather t
 | Model name | `mistral-large-latest` | Account availability, context size, cost, and task fit |
 | Creativity | Sampling temperature | The right value for the selected model and task |
 | Response length | Maximum output tokens; defaults to 4000 | Reasoning and the visible answer share this budget, so larger replies may need more room |
-| Instructions for replies | Editable natural-language prefix | Structured-response behavior varies by model |
+| Instructions for replies | Editable natural-language prefix for replies and clarifying-question generation | Structured-response behavior and question selection vary by model |
 | Instructions for Sharpen | Editable natural-language prefix | Revision quality varies by model and prompt |
-| Instructions for follow-up questions | Editable natural-language prefix | Conflict detection varies by model and prompt |
+| Instructions for selected-text answers | Editable natural-language prefix | Conflict detection varies by model and prompt |
 
 The connection defaults are not exposed as user-facing technical controls. The native endpoint and `json_object` mode are documented by Mistral; account and model support still need verification. For Mistral Large 4 model IDs, the Worker explicitly sends `reasoning_effort: "low"`; without it, Large 4 defaults to high reasoning and can consume the entire output budget before producing a visible answer. Other model IDs do not receive that parameter. Saved response budgets below 4000 and timeouts below 60 seconds are raised when settings load so existing browsers receive the fix too.
 
@@ -98,13 +100,21 @@ Documentation checked on 2026-12-24:
 - [Mistral JSON mode](https://docs.mistral.ai/inference/conversations/structured-output/json-mode) — `response_format: {"type": "json_object"}` and stringified JSON content.
 - [Mistral reasoning](https://docs.mistral.ai/inference/conversations/reasoning) — Large 4 supports `low`, `medium`, and `high`; omitting the setting uses `high`, and thinking chunks share the completion budget with final text.
 
+## Clarifying questions
+
+- Each model response can add 0 to 10 questions. The app keeps the highest-impact 10 from that response even if they are unsorted, and shows the top three open clarifying questions first.
+- Questions can concern the whole reply or specific passages. Preset answers take one tap; every question also accepts a custom answer and can be skipped.
+- The question panel and previous answers are collapsible so they do not compete with the reply or annotation controls.
+- Answering saves a soft preference; it does not rewrite the reply immediately. **Improve reply** considers all unapplied answers together, alongside any pending notes, only when chosen.
+- Skipped questions are excluded from model context. Answered questions remain soft context for later revisions and normal replies; they never override newer instructions, explicit notes, kept text, or removed text.
+
 ## Local persistence and privacy
 
-- `sharpen.chat.v2` stores chats, ordinary messages, replies, selectable text, notes, follow-ups, questions, changes, and convergence metadata.
+- `sharpen.chat.v2` stores chats, ordinary messages, replies, selectable text, notes, follow-ups, questions, preset options, impact rankings, answer/application status, changes, and convergence metadata.
 - `sharpen.settings.v2` stores the model name, sampling choices, response length, connection defaults, and editable instructions.
 - Clearing site data removes these records. Export is the portable backup format.
 - There is no cross-chat preference learning and no server-side chat database.
-- Normal replies use recent chat history. A follow-up attached to selected text receives only the current reply, applied notes, and that question—not the chat transcript, pending notes, or other follow-up threads.
+- Normal replies use recent chat history and answered clarifications as soft context. A follow-up attached to selected text receives only the current reply, applied notes, and that question—not the chat transcript, pending notes, or other follow-up threads.
 
 ## Revision correctness
 
@@ -112,9 +122,10 @@ Documentation checked on 2026-12-24:
 2. Declared relationships determine which passages may change. Unclear targeting becomes a question.
 3. Only editable passages are sent for revision. Removed passages and unrelated chat history are excluded.
 4. Keep/remove choices are applied by the system, not delegated to the model. Kept text requires explicit permission before revision.
-5. Every proposed edit needs a valid note and reason. Out-of-scope or unjustified responses fail without committing a partial revision.
+5. Every proposed edit needs a valid note or answered question and a reason. Out-of-scope or unjustified responses fail without committing a partial revision.
 6. Every passage outside the requested scope is compared byte-for-byte. Kept and removed passages have additional protection.
-7. With no new notes, Sharpen returns the same reply object and byte-identical serialization. Convergence metadata is stored separately.
+7. With no new notes or unapplied answers, Sharpen returns the same reply object and byte-identical serialization. Convergence metadata is stored separately.
+8. Clarification answers are revision causes, not annotation notes. They cannot unlock kept text, restore removed text, or create kept-text escalation questions, and they are marked applied only after a successful revision.
 
 ## Verification
 
@@ -124,7 +135,7 @@ npm test
 npx wrangler deploy --dry-run
 ```
 
-The suites cover generic prose, bullets, Markdown elements and tables, safe rendering, raw Markdown replies, normal chat context, selection routing, inline notes, idempotence, conservation, atomic scope failures, kept-text escalation, removed-text restoration, follow-up isolation, exports, Worker routing, static-asset fallback, proxy validation, credential non-disclosure, opt-in touch-safe annotation, on-demand history, and checks that the user-facing shell avoids implementation jargon and forced response shapes. CI runs the Node checks on pushes and pull requests.
+The suites cover generic prose, bullets, Markdown elements and tables, safe rendering, raw Markdown replies, normal chat context, selection routing, inline notes, idempotence, conservation, atomic scope failures, kept-text escalation, removed-text restoration, follow-up isolation, ranked clarifications, soft-constraint revision, skipped-question exclusion, exports, Worker routing, static-asset fallback, proxy validation, credential non-disclosure, opt-in touch-safe annotation, on-demand history, and checks that the user-facing shell avoids implementation jargon and forced response shapes. CI runs the Node checks on pushes and pull requests.
 
 Proxy tests mock the upstream fetch. Real-browser interaction and live Mistral behavior still require a deployed smoke test with the chosen model and instructions.
 

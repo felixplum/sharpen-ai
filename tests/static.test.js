@@ -82,6 +82,21 @@ test('annotation is opt-in and touch movement cannot become a selection', () => 
   assert.match(html, /data-action="toggle-annotation"|Annotate/);
 });
 
+test('clarifications are ranked, collapsible, skippable, and support presets or free text', () => {
+  assert.match(app, /if \(!answer\.questions\.length\) return ''/);
+  assert.match(app, /clarifications\.slice\(0, 3\)/);
+  assert.match(app, /Number\(b\.impact\).*Number\(a\.impact\)/);
+  assert.match(app, /class="clarification-panel" open/);
+  assert.match(app, /data-action="answer-question"/);
+  assert.match(app, /data-action="skip-question"/);
+  assert.match(app, /class="question-form"/);
+  assert.match(app, /escapeHtml\(option\)/);
+  assert.match(styles, /\.answer-questions:empty/);
+  assert.match(styles, /\.clarification-panel > summary/);
+  assert.match(core, /0 to 10 follow-up questions/);
+  assert.match(core, /Sort questions by descending impact/);
+});
+
 test('reply revisions are inspected through history instead of an automatic diff', () => {
   assert.match(app, /data-action="open-history"/);
   assert.match(app, /function renderHistory/);

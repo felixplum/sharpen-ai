@@ -11,6 +11,7 @@ import {
   classifyNote,
   computeClosure,
   createChat,
+  createClarificationNotes,
   createFollowupContext,
   createFollowupMessages,
   createReplyMessages,
@@ -22,7 +23,8 @@ import {
   isValidChat,
   markQuestionUnresolved,
   moveFollowup,
-  sharpenWithoutNotes
+  sharpenWithoutNotes,
+  skipQuestion
 } from './core.js';
 import { extractMessageContent, parseJsonContent, requestMistral } from './mistral.js';
 import { escapeHtml, renderInlineMarkdown, renderMarkdown, renderMarkdownElement } from './markdown.js';
@@ -193,15 +195,18 @@ function renderUserMessage(message) {
 
 function renderAnswer(answer) {
   const pendingCount = answer.notes.filter(note => note.status === 'pending').length;
+  const clarificationCount = createClarificationNotes(answer).length;
+  const readyCount = pendingCount + clarificationCount;
+  const primaryLabel = !pendingCount && clarificationCount ? 'Improve reply' : 'Sharpen reply';
   const annotating = annotationMode === answer.id;
   const sharpenError = errorState?.answerId === answer.id ? errorState.message || 'I couldn’t sharpen this reply.' : '';
   return `<article class="message answer ${annotating ? 'annotation-active' : ''}" data-message-id="${escapeHtml(answer.id)}">
     <div class="answer-blocks">${renderBlocks(answer)}${renderNotes(answer, answer.notes.filter(note => !note.blockIds.length))}</div>
     <div class="answer-questions">${renderQuestions(answer)}</div>
-    ${sharpenError ? `<div class="answer-error">${escapeHtml(sharpenError)} Your notes are still here.</div>` : ''}
+    ${sharpenError ? `<div class="answer-error">${escapeHtml(sharpenError)} Your notes and answers are still here.</div>` : ''}
     ${annotating ? '<p class="annotation-hint">Choose a sentence, or choose a whole list, table, or other element. Scrolling will not select text.</p>' : ''}
     <div class="answer-actions">
-      <button class="button primary sharpen-button" type="button" data-action="sharpen" data-message-id="${escapeHtml(answer.id)}"><span aria-hidden="true">✦</span> Sharpen reply${pendingCount ? ` <span class="note-count">${pendingCount}</span>` : ''}</button>
+      <button class="button primary sharpen-button" type="button" data-action="sharpen" data-message-id="${escapeHtml(answer.id)}"><span aria-hidden="true">✦</span> ${primaryLabel}${readyCount ? ` <span class="note-count">${readyCount}</span>` : ''}</button>
       <button class="button ${annotating ? 'primary' : 'outline'} annotate-button" type="button" data-action="toggle-annotation" data-message-id="${escapeHtml(answer.id)}" aria-pressed="${annotating}">${annotating ? 'Done annotating' : 'Annotate'}</button>
       <button class="button quiet" type="button" data-action="export" data-message-id="${escapeHtml(answer.id)}">Export</button>
       ${answer.versions.length > 1 ? `<button class="button quiet history-button" type="button" data-action="open-history" data-message-id="${escapeHtml(answer.id)}" aria-haspopup="dialog" aria-controls="history-dialog">History <span class="history-count">${answer.versions.length}</span></button>` : ''}
@@ -280,21 +285,48 @@ function renderFollowup(answer, reply) {
   </div>`;
 }
 
-function renderQuestions(answer) {
-  const sorted = answer.questions.slice().sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1) || b.impact - a.impact);
-  return sorted.map(question => `<section id="question-${escapeHtml(answer.id)}-${escapeHtml(question.id)}" class="question-card ${escapeHtml(question.status)}" data-question-id="${escapeHtml(question.id)}" data-message-id="${escapeHtml(answer.id)}">
+function isClarificationCard(question) {
+  return question.kind !== 'check' && question.source !== 'annotation' && !question.metadata?.escalationBlockId && !question.metadata?.undecided;
+}
+
+function renderQuestionCard(answer, question) {
+  const open = question.status === 'open';
+  const clarification = isClarificationCard(question);
+  const options = open && Array.isArray(question.options) ? question.options : [];
+  const pendingApplication = question.status === 'resolved' && clarification && question.appliedStep == null;
+  return `<section id="question-${escapeHtml(answer.id)}-${escapeHtml(question.id)}" class="question-card ${escapeHtml(question.status)}" data-question-id="${escapeHtml(question.id)}" data-message-id="${escapeHtml(answer.id)}">
     <p>${escapeHtml(question.question)}</p>
     ${question.shaky ? '<p class="field-hint">This may be affected by something you removed.</p>' : ''}
-    ${question.status === 'resolved' ? `<p class="question-answer">${escapeHtml(question.answer)}</p>` : ''}
+    ${question.status === 'resolved' ? `<p class="question-answer"><strong>You:</strong> ${escapeHtml(question.answer)}</p>${pendingApplication ? '<p class="field-hint">Saved as a soft preference for the next revision.</p>' : ''}` : ''}
+    ${question.status === 'skipped' ? '<p class="field-hint">Skipped. This will not be used as a preference.</p>' : ''}
     ${question.status === 'unresolved' ? '<p class="field-hint">Still unchecked.</p>' : ''}
-    ${question.status === 'open' ? `${question.metadata.escalationBlockId ? `<div class="question-actions"><button class="button outline" type="button" data-action="approve-escalation" data-message-id="${escapeHtml(answer.id)}" data-question-id="${escapeHtml(question.id)}">Allow changes</button></div>` : ''}
-      <form class="question-form" data-message-id="${escapeHtml(answer.id)}" data-question-id="${escapeHtml(question.id)}">
-        <label class="sr-only" for="answer-${escapeHtml(answer.id)}-${escapeHtml(question.id)}">Your answer</label>
-        <textarea id="answer-${escapeHtml(answer.id)}-${escapeHtml(question.id)}" name="answer" rows="1" placeholder="Your answer" required></textarea>
-        <button class="button outline" type="submit">Answer</button>
-      </form>
-      ${question.kind === 'check' ? `<div class="question-actions"><button class="button quiet" type="button" data-action="unresolved-question" data-message-id="${escapeHtml(answer.id)}" data-question-id="${escapeHtml(question.id)}">Not now</button></div>` : ''}` : ''}
-  </section>`).join('');
+    ${open ? `${question.metadata?.escalationBlockId ? `<div class="question-actions"><button class="button outline" type="button" data-action="approve-escalation" data-message-id="${escapeHtml(answer.id)}" data-question-id="${escapeHtml(question.id)}">Allow changes</button></div>` : ''}
+      ${options.length ? `<div class="question-options" role="group" aria-label="Suggested answers">${options.map(option => `<button class="button outline question-option" type="button" data-action="answer-question" data-message-id="${escapeHtml(answer.id)}" data-question-id="${escapeHtml(question.id)}" data-answer="${escapeHtml(option)}">${escapeHtml(option)}</button>`).join('')}</div>` : ''}
+      <details class="custom-answer" ${options.length ? '' : 'open'}>
+        <summary>${options.length ? 'Another answer' : 'Your answer'}</summary>
+        <form class="question-form" data-message-id="${escapeHtml(answer.id)}" data-question-id="${escapeHtml(question.id)}">
+          <label class="sr-only" for="answer-${escapeHtml(answer.id)}-${escapeHtml(question.id)}">Your answer</label>
+          <textarea id="answer-${escapeHtml(answer.id)}-${escapeHtml(question.id)}" name="answer" rows="1" placeholder="Type your answer" required></textarea>
+          <button class="button outline" type="submit">Answer</button>
+        </form>
+      </details>
+      ${clarification || question.kind === 'check' ? `<div class="question-actions">${clarification ? `<button class="button quiet" type="button" data-action="skip-question" data-message-id="${escapeHtml(answer.id)}" data-question-id="${escapeHtml(question.id)}">Skip</button>` : ''}${question.kind === 'check' ? `<button class="button quiet" type="button" data-action="unresolved-question" data-message-id="${escapeHtml(answer.id)}" data-question-id="${escapeHtml(question.id)}">Not now</button>` : ''}</div>` : ''}` : ''}
+  </section>`;
+}
+
+function renderQuestions(answer) {
+  if (!answer.questions.length) return '';
+  const sorted = answer.questions.slice().sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1) || (Number(b.impact) || 0) - (Number(a.impact) || 0));
+  const open = sorted.filter(question => question.status === 'open');
+  const closed = sorted.filter(question => question.status !== 'open');
+  const clarifications = open.filter(isClarificationCard);
+  const otherOpen = open.filter(question => !isClarificationCard(question));
+  const visible = clarifications.slice(0, 3);
+  const remaining = clarifications.slice(3);
+  return `${otherOpen.map(question => renderQuestionCard(answer, question)).join('')}
+    ${visible.length ? `<details class="clarification-panel" open><summary>Help improve this reply (${clarifications.length})</summary><div class="clarification-list"><p class="question-intro">Answer only what would help. Your answers gently guide the next revision.</p>${visible.map(question => renderQuestionCard(answer, question)).join('')}</div></details>` : ''}
+    ${remaining.length ? `<details class="question-more"><summary>Show ${remaining.length} more question${remaining.length === 1 ? '' : 's'}</summary><div class="clarification-list">${remaining.map(question => renderQuestionCard(answer, question)).join('')}</div></details>` : ''}
+    ${closed.length ? `<details class="question-history"><summary>Previous questions (${closed.length})</summary><div class="clarification-list">${closed.map(question => renderQuestionCard(answer, question)).join('')}</div></details>` : ''}`;
 }
 
 function renderHistory() {
@@ -532,14 +564,16 @@ async function sharpen(answerId) {
   if (!chat || !answer || busy) return;
   clearNotice();
   errorState = null;
-  const pending = answer.notes.filter(note => note.status === 'pending');
+  const pendingNotes = answer.notes.filter(note => note.status === 'pending');
+  const clarificationNotes = createClarificationNotes(answer);
+  const pending = [...pendingNotes, ...clarificationNotes];
   if (!pending.length) {
     const result = sharpenWithoutNotes(answer);
     const streak = convergenceFor(answer.id).emptyStreak + 1;
     state.convergence[answer.id] = { emptyStreak: streak };
     saveState();
     render();
-    toast(result.answer === answer ? 'No new notes, so nothing changed.' : 'Nothing changed.');
+    toast(result.answer === answer ? 'No new notes or answers, so nothing changed.' : 'Nothing changed.');
     return;
   }
   const closure = computeClosure(answer, pending);
@@ -564,11 +598,11 @@ async function sharpen(answerId) {
     clearSelection();
     saveState();
     render();
-    toast(result.changes.length ? 'Reply sharpened.' : 'Nothing needed to change.');
+    toast(result.changes.length ? pendingNotes.length ? 'Reply sharpened.' : 'Reply improved with your answers.' : clarificationNotes.length ? 'Your answers were considered; no changes were needed.' : 'Nothing needed to change.');
   } catch (error) {
     const message = error instanceof Error ? error.message : 'I couldn’t sharpen this reply.';
     errorState = { answerId: answer.id, message };
-    showNotice(`${message} Your notes are still here.`);
+    showNotice(`${message} Your notes and answers are still here.`);
     render();
   } finally {
     setBusy(false);
@@ -671,6 +705,17 @@ function suppressNextClick() {
   suppressClickTimer = setTimeout(() => { suppressClick = false; }, 300);
 }
 
+function saveQuestionAnswer(answer, questionId, answerText) {
+  const chat = activeChat();
+  const next = answerQuestion(answer, questionId, answerText);
+  replaceAnswer(chat, next);
+  state.convergence[answer.id] = { emptyStreak: 0 };
+  state.lastChanges = { messageId: answer.id, step: next.step };
+  saveState();
+  render();
+  toast('Answer saved for the next revision.');
+}
+
 function handleDocumentClick(event) {
   if (suppressClick) {
     event.preventDefault();
@@ -756,6 +801,16 @@ function handleDocumentClick(event) {
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 0);
       toast('Export ready.');
+    } else if (action === 'answer-question' && answer) {
+      try {
+        saveQuestionAnswer(answer, actionElement.dataset.questionId, actionElement.dataset.answer);
+      } catch {
+        toast('Choose an answer first.');
+      }
+    } else if (action === 'skip-question' && answer) {
+      replaceAnswer(chat, skipQuestion(answer, actionElement.dataset.questionId));
+      saveState();
+      render();
     } else if (action === 'unresolved-question' && answer) {
       replaceAnswer(chat, markQuestionUnresolved(answer, actionElement.dataset.questionId));
       saveState();
@@ -931,15 +986,9 @@ function init() {
     event.preventDefault();
     const chat = activeChat();
     const answer = findAnswer(form.dataset.messageId, chat);
-    if (!chat || !answer) return;
+    if (!chat || !answer || busy) return;
     try {
-      const next = answerQuestion(answer, form.dataset.questionId, new FormData(form).get('answer'));
-      replaceAnswer(chat, next);
-      state.convergence[answer.id] = { emptyStreak: 0 };
-      state.lastChanges = { messageId: answer.id, step: next.step };
-      saveState();
-      render();
-      toast('Answer added.');
+      saveQuestionAnswer(answer, form.dataset.questionId, new FormData(form).get('answer'));
     } catch {
       toast('Write an answer first.');
     }
