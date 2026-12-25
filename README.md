@@ -1,17 +1,18 @@
 # Sharpen
 
-Sharpen is a general-purpose chat interface with one additional gesture: select any sentence or bullet in a reply, leave a note, and choose **Sharpen** to revise only what that note requires.
+Sharpen is a general-purpose chat interface with one additional gesture: choose **Annotate** on a reply, select a sentence or a complete Markdown element, leave a note, and choose **Sharpen reply** to revise only what that note requires.
 
 The interface is a single clean chat column. It does not expose the underlying data model or require any special vocabulary. Ordinary messages, explanations, prose, bullets, and follow-up questions all use the same composer.
 
 ## What the app does
 
 - Handles ordinary back-and-forth chat without forcing a list or any other response shape
-- Splits prose into selectable sentences and keeps bullets selectable as whole units
-- Supports click and drag selection across sentences and bullets
+- Renders natural Markdown prose, headings, lists, tables, code, quotes, links, and inline formatting
+- Splits prose into selectable sentences and keeps each complete Markdown element selectable as one unit
+- Uses an explicit Annotate mode, with touch scrolling protected from accidental selection and mouse drag selection available on desktop
 - Keeps notes next to the text they concern
-- Applies keep/remove choices locally and revises other text only after **Sharpen**
-- Shows changes inline, grouped by the note that caused them
+- Applies keep/remove choices locally and revises other text only after **Sharpen reply**
+- Shows only the current reply in the conversation; earlier versions are available in an on-demand, read-only history viewer
 - Attaches follow-up answers to the selected text without rewriting it
 - Surfaces clarifying questions inline and accepts answers in place
 - Saves chats and settings in browser local storage
@@ -23,8 +24,9 @@ The interface is a single clean chat column. It does not expose the underlying d
 public/
   index.html              Chat shell and plain-language settings
   styles.css              Responsive light/dark chat UI
-  app.js                  Chat controller, selection, and local persistence
+  app.js                  Chat controller, annotation mode, history, and local persistence
   core.js                 Generic messages, notes, scoped revision, and export
+  markdown.js             Safe Markdown parsing and rendering without runtime dependencies
   mistral.js              Same-origin browser client
 worker/
   index.js                Worker entry point: API route plus static-asset fallback
@@ -122,14 +124,14 @@ npm test
 npx wrangler deploy --dry-run
 ```
 
-The suites cover generic prose and bullets, normal chat context, selection routing, inline notes, idempotence, conservation, atomic scope failures, kept-text escalation, removed-text restoration, follow-up isolation, exports, Worker routing, static-asset fallback, proxy validation, credential non-disclosure, and checks that the user-facing shell avoids implementation jargon and forced response shapes. CI runs the Node checks on pushes and pull requests.
+The suites cover generic prose, bullets, Markdown elements and tables, safe rendering, raw Markdown replies, normal chat context, selection routing, inline notes, idempotence, conservation, atomic scope failures, kept-text escalation, removed-text restoration, follow-up isolation, exports, Worker routing, static-asset fallback, proxy validation, credential non-disclosure, opt-in touch-safe annotation, on-demand history, and checks that the user-facing shell avoids implementation jargon and forced response shapes. CI runs the Node checks on pushes and pull requests.
 
 Proxy tests mock the upstream fetch. Real-browser interaction and live Mistral behavior still require a deployed smoke test with the chosen model and instructions.
 
 ## Current limits
 
 - Automated web research is not included. Questions that need checking can be answered manually or left unresolved.
-- Tables, timelines, and other specialized renderers are not included; ordinary prose, sentences, headings, and bullets are supported.
+- The dependency-free renderer supports common Markdown elements, but not every extension such as footnotes, Mermaid diagrams, or embedded HTML. Raw HTML is escaped rather than executed.
 - There is no telemetry, cross-chat resurfacing, or automated preference learning.
 
 ## License

@@ -25,6 +25,7 @@ import {
   sharpenWithoutNotes
 } from './core.js';
 import { extractMessageContent, parseJsonContent, requestMistral } from './mistral.js';
+import { escapeHtml, renderInlineMarkdown, renderMarkdown, renderMarkdownElement } from './markdown.js';
 
 const STATE_KEY = 'sharpen.chat.v2';
 const SETTINGS_KEY = 'sharpen.settings.v2';
@@ -83,25 +84,23 @@ function loadSettings() {
 let state = loadState();
 let settings = loadSettings();
 let selection = { messageId: null, blockIds: new Set() };
+let annotationMode = null;
+let historyView = null;
 let composerOverride = null;
 let busy = false;
 let busyKind = null;
 let dragState = null;
 let suppressClick = false;
+let suppressClickTimer = null;
 let followupDrag = null;
 let errorState = null;
 let toastTimer = null;
-const openChanges = new Set();
 
 const byId = id => document.getElementById(id);
 const activeChat = () => state.chats.find(chat => chat.id === state.activeChatId) || null;
 
 function uid(prefix) {
   return `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`}`;
-}
-
-function escapeHtml(value) {
-  return String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 }
 
 function findAnswer(messageId, chat = activeChat()) {
@@ -181,6 +180,7 @@ function render(scrollToEnd = false) {
   renderChatIndex();
   updateSelectionBar();
   setBusy(busy, busyKind);
+  if (historyView && byId('history-dialog').open) renderHistory();
   if (scrollToEnd) requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }));
 }
 
@@ -193,23 +193,24 @@ function renderUserMessage(message) {
 
 function renderAnswer(answer) {
   const pendingCount = answer.notes.filter(note => note.status === 'pending').length;
-  const changesOpen = openChanges.has(answer.id);
+  const annotating = annotationMode === answer.id;
   const sharpenError = errorState?.answerId === answer.id ? errorState.message || 'I couldn’t sharpen this reply.' : '';
-  return `<article class="message answer" data-message-id="${escapeHtml(answer.id)}">
+  return `<article class="message answer ${annotating ? 'annotation-active' : ''}" data-message-id="${escapeHtml(answer.id)}">
     <div class="answer-blocks">${renderBlocks(answer)}${renderNotes(answer, answer.notes.filter(note => !note.blockIds.length))}</div>
     <div class="answer-questions">${renderQuestions(answer)}</div>
     ${sharpenError ? `<div class="answer-error">${escapeHtml(sharpenError)} Your notes are still here.</div>` : ''}
+    ${annotating ? '<p class="annotation-hint">Choose a sentence, or choose a whole list, table, or other element. Scrolling will not select text.</p>' : ''}
     <div class="answer-actions">
-      <button class="button outline sharpen-button" type="button" data-action="sharpen" data-message-id="${escapeHtml(answer.id)}">Sharpen${pendingCount ? ` <span class="note-count">${pendingCount}</span>` : ''}</button>
+      <button class="button primary sharpen-button" type="button" data-action="sharpen" data-message-id="${escapeHtml(answer.id)}"><span aria-hidden="true">✦</span> Sharpen reply${pendingCount ? ` <span class="note-count">${pendingCount}</span>` : ''}</button>
+      <button class="button ${annotating ? 'primary' : 'outline'} annotate-button" type="button" data-action="toggle-annotation" data-message-id="${escapeHtml(answer.id)}" aria-pressed="${annotating}">${annotating ? 'Done annotating' : 'Annotate'}</button>
       <button class="button quiet" type="button" data-action="export" data-message-id="${escapeHtml(answer.id)}">Export</button>
-      ${answer.versions.length > 1 ? `<button class="button quiet" type="button" data-action="toggle-changes" data-message-id="${escapeHtml(answer.id)}" aria-expanded="${changesOpen}">${changesOpen ? 'Hide changes' : 'Show changes'}</button>` : ''}
+      ${answer.versions.length > 1 ? `<button class="button quiet history-button" type="button" data-action="open-history" data-message-id="${escapeHtml(answer.id)}" aria-haspopup="dialog" aria-controls="history-dialog">History <span class="history-count">${answer.versions.length}</span></button>` : ''}
     </div>
-    ${changesOpen ? renderChanges(answer) : ''}
   </article>`;
 }
 
-function renderBlocks(answer) {
-  const blocks = answer.blocks;
+function renderBlocks(answer, readOnly = false) {
+  const blocks = answer.blocks || [];
   let html = '';
   let index = 0;
   while (index < blocks.length) {
@@ -222,26 +223,33 @@ function renderBlocks(answer) {
         next += 1;
       }
       const ids = group.map(item => item.id);
-      html += `<div class="block-group"><p class="prose-group">${group.map(item => renderSelectable(answer, item)).join(' ')}</p>${renderBlockMeta(answer, group)}${renderAttached(answer, ids)}</div>`;
+      html += `<div class="block-group"><p class="prose-group">${group.map(item => renderSelectable(answer, item, { readOnly })).join(' ')}</p>${readOnly ? '' : `${renderBlockMeta(answer, group)}${renderAttached(answer, ids)}`}</div>`;
       index = next;
     } else {
-      html += `<div class="block-group">${renderSingleBlock(answer, block)}${renderBlockMeta(answer, [block])}${renderAttached(answer, [block.id])}</div>`;
+      html += `<div class="block-group">${renderSingleBlock(answer, block, readOnly)}${readOnly ? '' : `${renderBlockMeta(answer, [block])}${renderAttached(answer, [block.id])}`}</div>`;
       index += 1;
     }
   }
   return html;
 }
 
-function renderSingleBlock(answer, block) {
-  if (block.kind === 'bullet') return `<div class="bullet-row"><span class="bullet-marker" aria-hidden="true">•</span><div>${renderSelectable(answer, block)}</div></div>`;
-  return `<h3 class="heading-block">${renderSelectable(answer, block)}</h3>`;
+function renderSingleBlock(answer, block, readOnly = false) {
+  if (block.kind === 'bullet') return `<div class="bullet-row"><span class="bullet-marker" aria-hidden="true">•</span><div>${renderSelectable(answer, block, { readOnly, tag: 'span', html: renderInlineMarkdown(block.text) })}</div></div>`;
+  if (block.kind === 'heading') return renderSelectable(answer, block, { readOnly, tag: 'div', className: 'heading-element', html: renderMarkdownElement(block) });
+  return renderSelectable(answer, block, { readOnly, tag: 'div', className: 'markdown-element', html: renderMarkdownElement(block) });
 }
 
-function renderSelectable(answer, block) {
-  const selected = selection.messageId === answer.id && selection.blockIds.has(block.id);
-  const uncertain = answer.questions.some(question => question.status === 'open' && question.affectedBlockIds.includes(block.id));
-  const classes = ['selectable', selected ? 'selected' : '', uncertain ? 'uncertain' : '', block.status === 'rejected' ? 'removed' : ''].filter(Boolean).join(' ');
-  return `<span class="${classes}" data-block-id="${escapeHtml(block.id)}" data-message-id="${escapeHtml(answer.id)}" tabindex="0" role="button" aria-pressed="${selected}">${escapeHtml(block.text)}</span>`;
+function renderSelectable(answer, block, options = {}) {
+  const readOnly = options.readOnly === true;
+  const selected = !readOnly && selection.messageId === answer.id && selection.blockIds.has(block.id);
+  const uncertain = !readOnly && (answer.questions || []).some(question => question.status === 'open' && question.affectedBlockIds.includes(block.id));
+  const interactive = !readOnly && annotationMode === answer.id;
+  const classes = [readOnly ? 'readonly-text' : 'selectable', options.className || '', selected ? 'selected' : '', uncertain ? 'uncertain' : '', block.status === 'rejected' ? 'removed' : ''].filter(Boolean).join(' ');
+  const tag = options.tag || (block.kind === 'sentence' ? 'span' : 'div');
+  const content = options.html ?? renderInlineMarkdown(block.text);
+  const data = readOnly ? '' : ` data-block-id="${escapeHtml(block.id)}" data-message-id="${escapeHtml(answer.id)}"`;
+  const interaction = interactive ? ` tabindex="0" role="button" aria-pressed="${selected}"` : '';
+  return `<${tag} class="${classes}"${data}${interaction}>${content}</${tag}>`;
 }
 
 function renderBlockMeta(answer, blocks) {
@@ -266,7 +274,7 @@ function renderNotes(answer, notes) {
 function renderFollowup(answer, reply) {
   return `<div class="followup-card" draggable="true" data-followup-id="${escapeHtml(reply.id)}" data-message-id="${escapeHtml(answer.id)}">
     <p class="followup-question">${escapeHtml(reply.question)}</p>
-    <p>${escapeHtml(reply.answer)}</p>
+    <div class="followup-answer">${renderMarkdown(reply.answer)}</div>
     ${reply.conflicts.map(conflict => `<div class="conflict-note">This conflicts with your note “${escapeHtml(answer.notes.find(note => note.id === conflict.noteId)?.text || 'earlier note')}”: ${escapeHtml(conflict.note)}</div>`).join('')}
     <button class="button quiet" type="button" data-action="fold-followup" data-message-id="${escapeHtml(answer.id)}" data-followup-id="${escapeHtml(reply.id)}">Add to notes</button>
   </div>`;
@@ -289,25 +297,53 @@ function renderQuestions(answer) {
   </section>`).join('');
 }
 
-function renderChanges(answer) {
-  const versions = answer.versions.filter(version => version.step > 0).slice().reverse();
-  if (!versions.length) return '';
-  const [latest, ...earlier] = versions;
-  const groups = new Map();
-  for (const change of latest.changes) {
-    const key = change.noteId || change.noteText;
-    if (!groups.has(key)) groups.set(key, { note: change.noteText, changes: [] });
-    groups.get(key).changes.push(change);
+function renderHistory() {
+  const answer = findAnswer(historyView?.answerId);
+  const content = byId('history-content');
+  if (!answer || !historyView) {
+    content.innerHTML = '';
+    return;
   }
-  return `<section class="changes">
-    ${[...groups.values()].map(group => `<div class="change-group"><h3>Because you wrote “${escapeHtml(group.note)}”</h3>${group.changes.map(change => `<div class="change-entry">
-      ${change.before?.text ? `<p class="change-before">${escapeHtml(change.before.text)}</p>` : ''}
-      ${change.after?.text ? `<p class="change-after">${escapeHtml(change.after.text)}</p>` : ''}
-      ${change.changeType === 'status' ? `<p>${escapeHtml(change.after.status === 'rejected' ? 'Removed' : 'Kept')}</p>` : ''}
-    </div>`).join('')}</div>`).join('')}
-    ${!latest.changes.length ? `<p>${escapeHtml(latest.note)}</p>` : ''}
-    ${earlier.length ? `<details class="earlier-changes"><summary>Earlier changes</summary>${earlier.map(version => `<p>${escapeHtml(version.note)} · ${version.changes.length} change${version.changes.length === 1 ? '' : 's'}</p>`).join('')}</details>` : ''}
-  </section>`;
+  const versions = answer.versions || [];
+  if (!versions.length) {
+    content.innerHTML = '<p class="empty-note">No earlier versions are saved.</p>';
+    return;
+  }
+  const index = Math.max(0, Math.min(historyView.index ?? versions.length - 1, versions.length - 1));
+  historyView.index = index;
+  const version = versions[index];
+  const current = index === versions.length - 1;
+  const preview = { ...answer, ...version, id: answer.id, blocks: version.blocks || [], notes: [], questions: [], replies: [], removedRegister: [] };
+  content.innerHTML = `<div class="history-status"><strong>Version ${index + 1} of ${versions.length}</strong><span>${current ? 'Current version' : 'Earlier version'}</span></div>
+    <div class="history-controls">
+      <button class="button outline" type="button" data-action="history-previous" ${index === 0 ? 'disabled' : ''}>← Previous</button>
+      <button class="button outline" type="button" data-action="history-next" ${current ? 'disabled' : ''}>Next →</button>
+      ${current ? '' : '<button class="button quiet" type="button" data-action="history-current">Back to current</button>'}
+    </div>
+    <p class="history-note">${escapeHtml(version.note || 'Saved version')}</p>
+    <div class="history-preview">${renderBlocks(preview, true)}</div>
+    <p class="history-footnote">Read-only snapshot. The reply in the conversation always shows the current version.</p>`;
+}
+
+function openHistory(answerId) {
+  const answer = findAnswer(answerId);
+  if (!answer) return;
+  historyView = { answerId, index: Math.max(0, answer.versions.length - 1) };
+  renderHistory();
+  const dialog = byId('history-dialog');
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeHistory() {
+  const dialog = byId('history-dialog');
+  if (dialog.open) dialog.close();
+  historyView = null;
+}
+
+function moveHistory(offset) {
+  if (!historyView) return;
+  historyView.index = Math.max(0, historyView.index + offset);
+  renderHistory();
 }
 
 function renderChatIndex() {
@@ -319,11 +355,13 @@ function renderChatIndex() {
 
 function clearSelection() {
   selection = { messageId: null, blockIds: new Set() };
+  annotationMode = null;
   composerOverride = null;
   updateSelectionBar();
 }
 
 function updateSelectionBar() {
+  if (selection.messageId && selection.messageId !== annotationMode) selection = { messageId: null, blockIds: new Set() };
   const answer = findAnswer(selection.messageId);
   if (answer) {
     const valid = new Set([...selection.blockIds].filter(blockId => answer.blocks.some(block => block.id === blockId)));
@@ -332,13 +370,14 @@ function updateSelectionBar() {
   } else if (selection.messageId) {
     selection = { messageId: null, blockIds: new Set() };
   }
-  const count = selection.blockIds.size;
+  const count = annotationMode ? selection.blockIds.size : 0;
   byId('selection-bar').hidden = count === 0;
   byId('selection-count').textContent = `${count} selected`;
   document.querySelectorAll('.selectable').forEach(element => {
     const selected = element.dataset.messageId === selection.messageId && selection.blockIds.has(element.dataset.blockId);
     element.classList.toggle('selected', selected);
-    element.setAttribute('aria-pressed', String(selected));
+    if (element.dataset.messageId === annotationMode) element.setAttribute('aria-pressed', String(selected));
+    else element.removeAttribute('aria-pressed');
   });
   updateComposerContext();
 }
@@ -372,7 +411,7 @@ function updateComposerContext() {
     input.placeholder = 'Write a message…';
     const answer = latestAnswer();
     const pending = answer?.notes.filter(note => note.status === 'pending').length || 0;
-    if (pending) message = `${pending} note${pending === 1 ? '' : 's'} ready. Select Sharpen on the reply when you’re ready.`;
+    if (pending) message = `${pending} note${pending === 1 ? '' : 's'} ready. Choose Sharpen reply when you’re ready.`;
   }
   context.textContent = message;
   context.hidden = !message;
@@ -392,7 +431,7 @@ function addNote(answer, text, blockIds, classification) {
     appliedStep: null
   };
   if ((note.verdict === 'negative' || note.types.includes('correction')) && !note.blockIds.length) {
-    toast('Select the text this note is about first.');
+    toast('Choose Annotate on the reply, then choose the text this note is about.');
     return false;
   }
   if (note.verdict === 'negative' && note.text.length < 3) {
@@ -403,10 +442,9 @@ function addNote(answer, text, blockIds, classification) {
   answer.updatedAt = new Date().toISOString();
   state.convergence[answer.id] = { emptyStreak: 0 };
   if (state.lastChanges?.messageId === answer.id) state.lastChanges = null;
-  openChanges.delete(answer.id);
   saveState();
   render();
-  toast('Note added. Select Sharpen when you’re ready.');
+  toast('Note added. Choose Sharpen reply when you’re ready.');
   return true;
 }
 
@@ -431,6 +469,15 @@ async function sendChatMessage(text) {
   await generateReply(chat.id, userMessage.id);
 }
 
+export function parseReplyContent(content) {
+  try {
+    return parseJsonContent(content);
+  } catch (error) {
+    if (typeof content === 'string' && content.trim() && !/^(?:\{|\[)/.test(content.trim())) return content;
+    throw error;
+  }
+}
+
 async function generateReply(chatId, userMessageId) {
   const chat = state.chats.find(candidate => candidate.id === chatId);
   if (!chat || busy) return;
@@ -440,7 +487,7 @@ async function generateReply(chatId, userMessageId) {
   try {
     const messages = createReplyMessages(settings, chat, userMessageId);
     const data = await requestMistral(settings, messages);
-    const answer = bootstrapAnswer(parseJsonContent(extractMessageContent(data)));
+    const answer = bootstrapAnswer(parseReplyContent(extractMessageContent(data)));
     const userIndex = chat.messages.findIndex(message => message.id === userMessageId);
     chat.messages.splice(userIndex + 1, 0, answer);
     chat.updatedAt = new Date().toISOString();
@@ -502,7 +549,6 @@ async function sharpen(answerId) {
     replaceAnswer(chat, result.answer);
     state.convergence[answer.id] = { emptyStreak: closure.blockIds.length === 0 && !closure.additionAllowed ? convergenceFor(answer.id).emptyStreak + 1 : 0 };
     state.lastChanges = { messageId: answer.id, step: result.answer.step };
-    openChanges.add(answer.id);
     saveState();
     render();
     toast(result.changes.length ? 'Reply updated.' : 'Nothing needed to change.');
@@ -515,7 +561,6 @@ async function sharpen(answerId) {
     replaceAnswer(chat, result.answer);
     state.convergence[answer.id] = { emptyStreak: closure.blockIds.length === 0 && !closure.additionAllowed ? convergenceFor(answer.id).emptyStreak + 1 : 0 };
     state.lastChanges = { messageId: answer.id, step: result.answer.step };
-    openChanges.add(answer.id);
     clearSelection();
     saveState();
     render();
@@ -601,9 +646,18 @@ function handleComposerSubmit(event) {
   }
 }
 
+function toggleAnnotation(answerId) {
+  if (!findAnswer(answerId)) return;
+  annotationMode = annotationMode === answerId ? null : answerId;
+  selection = { messageId: null, blockIds: new Set() };
+  composerOverride = null;
+  render();
+}
+
 function toggleSelectable(element) {
   const messageId = element.dataset.messageId;
   const blockId = element.dataset.blockId;
+  if (annotationMode !== messageId || !blockId) return;
   if (selection.messageId !== messageId) selection = { messageId, blockIds: new Set([blockId]) };
   else if (selection.blockIds.has(blockId)) selection.blockIds.delete(blockId);
   else selection.blockIds.add(blockId);
@@ -611,17 +665,30 @@ function toggleSelectable(element) {
   updateSelectionBar();
 }
 
+function suppressNextClick() {
+  suppressClick = true;
+  clearTimeout(suppressClickTimer);
+  suppressClickTimer = setTimeout(() => { suppressClick = false; }, 300);
+}
+
 function handleDocumentClick(event) {
+  if (suppressClick) {
+    event.preventDefault();
+    suppressClick = false;
+    clearTimeout(suppressClickTimer);
+    return;
+  }
   const actionElement = event.target.closest('[data-action]');
   if (actionElement) {
     const action = actionElement.dataset.action;
-    if (busy && !['dismiss-notice', 'toggle-chats'].includes(action)) return;
+    if (busy && !['dismiss-notice', 'toggle-chats', 'close-history'].includes(action)) return;
     const chat = activeChat();
     const answer = findAnswer(actionElement.dataset.messageId, chat);
     if (action === 'dismiss-notice') clearNotice();
     else if (action === 'new-chat') {
       state.activeChatId = null;
       errorState = null;
+      closeHistory();
       clearSelection();
       saveState();
       render();
@@ -633,12 +700,14 @@ function handleDocumentClick(event) {
     } else if (action === 'open-chat') {
       state.activeChatId = actionElement.dataset.chatId;
       errorState = null;
+      closeHistory();
       clearSelection();
       saveState();
       render(true);
     } else if (action === 'delete-chat') {
       const target = state.chats.find(candidate => candidate.id === actionElement.dataset.chatId);
       if (target && window.confirm(`Delete “${target.title}”?`)) {
+        closeHistory();
         state.chats = state.chats.filter(candidate => candidate.id !== target.id);
         for (const message of target.messages) delete state.convergence[message.id];
         if (state.activeChatId === target.id) state.activeChatId = null;
@@ -654,7 +723,10 @@ function handleDocumentClick(event) {
     else if (action === 'reset-settings') {
       fillSettingsForm(DEFAULT_SETTINGS);
       toast('Starting points loaded. Save settings to apply them.');
-    } else if (action === 'clear-selection') clearSelection();
+    } else if (action === 'clear-selection') {
+      clearSelection();
+      render();
+    } else if (action === 'toggle-annotation' && answer) toggleAnnotation(answer.id);
     else if (action === 'quick-note') {
       const preset = actionElement.dataset.preset;
       const targetAnswer = answer || findAnswer(selection.messageId, chat);
@@ -670,11 +742,12 @@ function handleDocumentClick(event) {
       render();
     } else if (action === 'sharpen') sharpen(actionElement.dataset.messageId);
     else if (action === 'retry-reply' && chat) generateReply(chat.id, actionElement.dataset.userMessageId);
-    else if (action === 'toggle-changes' && answer) {
-      if (openChanges.has(answer.id)) openChanges.delete(answer.id);
-      else openChanges.add(answer.id);
-      render();
-    } else if (action === 'export' && chat) {
+    else if (action === 'open-history' && answer) openHistory(answer.id);
+    else if (action === 'close-history') closeHistory();
+    else if (action === 'history-previous') moveHistory(-1);
+    else if (action === 'history-next') moveHistory(1);
+    else if (action === 'history-current') moveHistory(Number.MAX_SAFE_INTEGER);
+    else if (action === 'export' && chat) {
       const blob = new Blob([exportChatMarkdown(chat)], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -703,16 +776,35 @@ function handleDocumentClick(event) {
     }
     return;
   }
-  if (suppressClick) return;
   const selectable = event.target.closest('.selectable');
-  if (selectable) toggleSelectable(selectable);
+  if (selectable) {
+    if (annotationMode === selectable.dataset.messageId && event.target.closest('a')) event.preventDefault();
+    toggleSelectable(selectable);
+  }
 }
 
 function handlePointerDown(event) {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || event.isPrimary === false) return;
   const selectable = event.target.closest('.selectable');
-  if (!selectable) return;
-  dragState = { startX: event.clientX, startY: event.clientY, messageId: selectable.dataset.messageId, blockId: selectable.dataset.blockId, moved: false };
+  if (!selectable || annotationMode !== selectable.dataset.messageId) return;
+  dragState = {
+    startX: event.clientX,
+    startY: event.clientY,
+    pointerId: event.pointerId,
+    pointerType: event.pointerType || 'mouse',
+    messageId: selectable.dataset.messageId,
+    blockId: selectable.dataset.blockId,
+    moved: false,
+    selecting: false
+  };
+}
+
+function handlePointerMove(event) {
+  if (!dragState || event.pointerId !== dragState.pointerId) return;
+  const distance = Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY);
+  if (distance < 8) return;
+  dragState.moved = true;
+  if (dragState.pointerType !== 'mouse') suppressNextClick();
 }
 
 function handlePointerOver(event) {
@@ -724,12 +816,15 @@ function handlePointerOver(event) {
       document.querySelectorAll('.selectable').forEach(element => element.classList.toggle('question-highlight', element.dataset.messageId === answer.id && data.affectedBlockIds.includes(element.dataset.blockId)));
     }
   }
-  if (!dragState) return;
+  if (!dragState || dragState.pointerType !== 'mouse') return;
   const selectable = event.target.closest('.selectable');
   if (!selectable || selectable.dataset.messageId !== dragState.messageId) return;
   const distance = Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY);
-  if (distance < 6 && !dragState.moved) return;
-  if (!dragState.moved) selection = { messageId: dragState.messageId, blockIds: new Set([dragState.blockId]) };
+  if (distance < 6 && !dragState.selecting) return;
+  if (!dragState.selecting) {
+    selection = { messageId: dragState.messageId, blockIds: new Set([dragState.blockId]) };
+    dragState.selecting = true;
+  }
   dragState.moved = true;
   selection.blockIds.add(selectable.dataset.blockId);
   updateSelectionBar();
@@ -740,12 +835,17 @@ function handlePointerOut(event) {
   if (question && !question.contains(event.relatedTarget)) document.querySelectorAll('.selectable').forEach(element => element.classList.remove('question-highlight'));
 }
 
-function handlePointerUp() {
-  if (!dragState) return;
-  if (dragState.moved) {
-    suppressClick = true;
-    setTimeout(() => { suppressClick = false; }, 0);
-  }
+function handlePointerUp(event) {
+  if (!dragState || event.pointerId !== dragState.pointerId) return;
+  const distance = Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY);
+  if (distance >= 8) dragState.moved = true;
+  if (dragState.moved || dragState.selecting) suppressNextClick();
+  dragState = null;
+}
+
+function handlePointerCancel(event) {
+  if (!dragState || event.pointerId !== dragState.pointerId) return;
+  suppressNextClick();
   dragState = null;
 }
 
@@ -793,14 +893,17 @@ function handleDrop(event) {
 function init() {
   document.addEventListener('click', handleDocumentClick);
   document.addEventListener('pointerdown', handlePointerDown);
+  document.addEventListener('pointermove', handlePointerMove);
   document.addEventListener('pointerover', handlePointerOver);
   document.addEventListener('pointerout', handlePointerOut);
   document.addEventListener('pointerup', handlePointerUp);
+  document.addEventListener('pointercancel', handlePointerCancel);
   document.addEventListener('keydown', handleKeyDown);
   document.addEventListener('dragstart', handleDragStart);
   document.addEventListener('dragover', handleDragOver);
   document.addEventListener('drop', handleDrop);
   byId('composer-form').addEventListener('submit', handleComposerSubmit);
+  byId('history-dialog').addEventListener('close', () => { historyView = null; });
   byId('composer-input').addEventListener('input', event => {
     if (!event.target.value) composerOverride = null;
     event.target.style.height = 'auto';
@@ -834,7 +937,6 @@ function init() {
       replaceAnswer(chat, next);
       state.convergence[answer.id] = { emptyStreak: 0 };
       state.lastChanges = { messageId: answer.id, step: next.step };
-      openChanges.add(answer.id);
       saveState();
       render();
       toast('Answer added.');

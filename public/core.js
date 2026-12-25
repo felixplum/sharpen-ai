@@ -1,3 +1,5 @@
+import { parseMarkdownElements } from './markdown.js';
+
 export const SCHEMA_VERSION = 2;
 
 export const DEFAULT_SETTINGS = {
@@ -7,15 +9,15 @@ export const DEFAULT_SETTINGS = {
   maxTokens: 4000,
   timeoutMs: 90000,
   jsonMode: true,
-  replyPrompt: 'Answer naturally and directly. Use ordinary prose when that is clearest and bullets only when they help. Ask a short clarifying question only when it would genuinely improve the answer.',
+  replyPrompt: 'Answer naturally and directly in the format that fits the request: ordinary prose, headings, lists, tables, code, or quotes. Use Markdown when it makes the answer clearer, and do not force a list. Ask a short clarifying question only when it would genuinely improve the answer.',
   sharpenPrompt: 'Change only what the user’s notes require. Leave everything else exactly as it is. Never revive something the user removed unless you explain what changed.',
   questionPrompt: 'Answer the follow-up using the selected text and the notes already applied. If the answer conflicts with a note, say so instead of ignoring it.'
 };
 
-const REPLY_FORMAT = `Return only a JSON object with {"blocks":[...],"questions":[...]}. Each block is {"kind":"sentence"|"bullet"|"heading","text":string,"group":number|null,"confidence":number,"dependencies":string[]}. For prose, use one sentence per block and give sentences in the same paragraph the same group number. For a list, use one bullet per block and a null group. Use headings sparingly. Dependencies are the people, facts, claims, or earlier block ids needed to edit the text later. Confidence is from 0 to 1 and is only used to find statements that may need checking. Questions are optional and use {"blockIndex":number,"question":string,"affectedBlockIndices":number[],"check":boolean}. Set check to true when you should verify the claim rather than ask the user. Do not return ids, statuses, titles, summaries, or chat prose outside the JSON object. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.`;
-const SHARPEN_FORMAT = `Return only a JSON object with {"edits":[...],"additions":[...],"questions":[...]}. Edits use {"blockId":string,"noteId":string,"reason":string,"text"?:string,"kind"?:"sentence"|"bullet"|"heading","group"?:number|null,"confidence"?:number,"dependencies"?:string[]}. Additions use {"noteId":string,"reason":string,"text":string,"kind":"sentence"|"bullet"|"heading","group":number|null,"confidence":number,"dependencies":string[],"replacesRemovedId"?:string,"resurrectionReason"?:string}. Questions use {"blockId":string,"question":string,"affectedBlockIds":string[],"check":boolean}. Edit only editableBlocks. Never edit protectedBlocks or removed blocks. Never change status. Do not return unsupplied blocks. Every reason must explain the connection between the note and the change. Add blocks only when additionsAllowed is true. If an addition overlaps removedRegister, omit it or provide replacesRemovedId and resurrectionReason. When replacementRequests is non-empty, create at least minimumAdditions completely new additions for every entry using its noteId and kind. Return each new item as a separate addition of the requested kind. Every addition must satisfy all constraints expressed in the entry's instruction and contain the finished substitute item itself, not instructions to search, a question, or commentary about the task. Never edit the criticized block, merely negate or append the criticism, discuss or defend the original, or propose the same item again. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.`;
+const REPLY_FORMAT = `Return only a JSON object with {"blocks":[...],"questions":[...]}. Each block is {"kind":"paragraph"|"sentence"|"bullet"|"heading"|"list"|"table"|"code"|"quote"|"markdown","text":string,"group":number|null,"confidence":number,"dependencies":string[]}. Choose the format that fits the answer instead of forcing a list. Use paragraph for ordinary prose; its sentences will be individually annotatable. Use one heading, list, table, code, quote, or markdown block per complete Markdown element so that element can be annotated as a whole. Table text must be a valid Markdown table, list text must contain Markdown list items, and code text must contain only the code. Inline Markdown is allowed in prose and headings. Give sentences in the same paragraph the same group number; other elements use a null group. Dependencies are the people, facts, claims, or earlier block ids needed to edit the text later. Confidence is from 0 to 1 and is only used to find statements that may need checking. Questions are optional and use {"blockIndex":number,"question":string,"affectedBlockIndices":number[],"check":boolean}. Set check to true when you should verify the claim rather than ask the user. Do not return ids, statuses, titles, summaries, or chat prose outside the JSON object. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.`;
+const SHARPEN_FORMAT = `Return only a JSON object with {"edits":[...],"additions":[...],"questions":[...]}. Edits use {"blockId":string,"noteId":string,"reason":string,"text"?:string,"kind"?:"sentence"|"bullet"|"heading"|"list"|"table"|"code"|"quote"|"markdown","group"?:number|null,"confidence"?:number,"dependencies"?:string[]}. Additions use {"noteId":string,"reason":string,"text":string,"kind":"sentence"|"bullet"|"heading"|"list"|"table"|"code"|"quote"|"markdown","group":number|null,"confidence":number,"dependencies":string[],"replacesRemovedId"?:string,"resurrectionReason"?:string}. Use sentence for prose edits and keep a complete Markdown element together when editing its kind. Questions use {"blockId":string,"question":string,"affectedBlockIds":string[],"check":boolean}. Edit only editableBlocks. Never edit protectedBlocks or removed blocks. Never change status. Do not return unsupplied blocks. Every reason must explain the connection between the note and the change. Add blocks only when additionsAllowed is true. If an addition overlaps removedRegister, omit it or provide replacesRemovedId and resurrectionReason. When replacementRequests is non-empty, create at least minimumAdditions completely new additions for every entry using its noteId and kind. Return each new item as a separate addition of the requested kind. Every addition must satisfy all constraints expressed in the entry's instruction and contain the finished substitute item itself, not instructions to search, a question, or commentary about the task. Never edit the criticized block, merely negate or append the criticism, discuss or defend the original, or propose the same item again. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.`;
 const FOLLOWUP_FORMAT = 'Return only a JSON object with {"answer":string,"conflicts":[{"noteId":string,"note":string}]}. Do not rewrite the reply. Return the complete JSON object within the output limit; do not stop after planning or leave it unfinished.';
-const BLOCK_KINDS = new Set(['sentence', 'bullet', 'heading']);
+const BLOCK_KINDS = new Set(['sentence', 'bullet', 'heading', 'list', 'table', 'code', 'quote', 'markdown']);
 let fallbackCounter = 0;
 
 function clone(value) {
@@ -62,7 +64,9 @@ function snapshotBlock(block) {
     text: block.text,
     status: block.status,
     confidence: block.confidence,
-    dependencies: clone(block.dependencies)
+    dependencies: clone(block.dependencies),
+    ...(block.level ? { level: block.level } : {}),
+    ...(block.language ? { language: block.language } : {})
   };
 }
 
@@ -153,10 +157,17 @@ function normalizeQuestion(raw, blocks, idFactory, index = 0) {
   };
 }
 
+function responseBlocks(response) {
+  if (typeof response === 'string') return parseMarkdownElements(response);
+  if (Array.isArray(response?.blocks) && response.blocks.length) return response.blocks;
+  const markdown = ['markdown', 'answer', 'text'].find(key => typeof response?.[key] === 'string' && response[key].trim());
+  return markdown ? parseMarkdownElements(response[markdown]) : Array.isArray(response?.blocks) ? response.blocks : [];
+}
+
 export function bootstrapAnswer(response, options = {}) {
   const idFactory = options.idFactory || defaultId;
   const now = options.now || new Date().toISOString();
-  const rawBlocks = expandRawBlocks(response?.blocks);
+  const rawBlocks = expandRawBlocks(responseBlocks(response));
   if (!rawBlocks.length) throw new Error('The reply did not contain any text.');
   const blocks = rawBlocks.map((raw, index) => {
     const text = cleanText(raw.text);
@@ -170,6 +181,8 @@ export function bootstrapAnswer(response, options = {}) {
       status: 'proposed',
       confidence: clampConfidence(raw.confidence),
       dependencies: uniqueStrings(raw.dependencies),
+      ...(Number.isInteger(raw.level) ? { level: raw.level } : {}),
+      ...(cleanText(raw.language) ? { language: cleanText(raw.language) } : {}),
       provenance: { createdStep: 0, causes: ['initial-reply'] },
       history: [],
       resurfacedNotes: []
@@ -185,7 +198,7 @@ export function bootstrapAnswer(response, options = {}) {
     updatedAt: now,
     blocks,
     notes: [],
-    questions: Array.isArray(response.questions) ? response.questions.slice(0, 30).map((question, index) => normalizeQuestion(question, blocks, idFactory, index)) : [],
+    questions: Array.isArray(response?.questions) ? response.questions.slice(0, 30).map((question, index) => normalizeQuestion(question, blocks, idFactory, index)) : [],
     replies: [],
     removedRegister: blocks.filter(block => block.status === 'rejected').map(block => ({ blockId: block.id, text: block.text, reason: 'Removed in the initial reply', noteId: null, reacceptedStep: null })),
     metrics: { sharpenSteps: 0, blockedResurrections: 0, conservationDrift: 0 },
@@ -351,7 +364,7 @@ export function createReplyMessages(settings, chat, userMessageId) {
     if (message.role === 'user') return { role: 'user', text: message.text };
     return {
       role: 'assistant',
-      text: message.blocks.filter(block => block.status !== 'rejected').map(block => block.text).join(' '),
+      text: message.blocks.filter(block => block.status !== 'rejected').map(block => block.text).join('\n\n'),
       appliedNotes: message.notes.filter(note => note.status === 'applied').map(note => note.text)
     };
   });
@@ -549,8 +562,9 @@ export function applySharpenResponse(answer, notes, response, closure, options =
       block.text = cleanText(edit.text);
     }
     if (edit.kind !== undefined) {
-      if (!BLOCK_KINDS.has(edit.kind)) throw new Error('An edit has an invalid block kind.');
-      block.kind = edit.kind;
+      const kind = edit.kind === 'paragraph' || edit.kind === 'prose' ? 'sentence' : edit.kind;
+      if (!BLOCK_KINDS.has(kind)) throw new Error('An edit has an invalid block kind.');
+      block.kind = kind;
       block.group = block.kind === 'sentence' ? Number.isInteger(edit.group) ? edit.group : block.group || 0 : null;
     } else if (edit.group !== undefined && block.kind === 'sentence') {
       block.group = Number.isInteger(edit.group) ? edit.group : block.group;
@@ -577,7 +591,8 @@ export function applySharpenResponse(answer, notes, response, closure, options =
     if (!cleanText(addition.reason) || !cleanText(addition.text)) throw new Error('An addition is missing text or a reason.');
     const note = answer.notes.find(candidate => candidate.id === addition.noteId);
     if (replacementNoteIds.has(addition.noteId) && note && overlapScore(note.text, addition.text) >= 0.8) throw new Error('A replacement merely repeats the note instead of providing a new item.');
-    const kind = BLOCK_KINDS.has(addition.kind) ? addition.kind : 'sentence';
+    const requestedKind = addition.kind === 'paragraph' || addition.kind === 'prose' ? 'sentence' : addition.kind;
+    const kind = BLOCK_KINDS.has(requestedKind) ? requestedKind : 'sentence';
     const overlap = removedOverlap(after, addition);
     if (overlap) {
       const allowed = addition.replacesRemovedId === overlap.blockId && cleanText(addition.resurrectionReason);
@@ -705,10 +720,22 @@ export function exportChatMarkdown(chat) {
         lines.push(`${block.status === 'rejected' ? '~~' : ''}${block.text}${block.status === 'rejected' ? '~~' : ''}`);
       } else {
         paragraphGroup = null;
-        if (block.kind === 'heading') lines.push(`### ${block.text}`, '');
-        else lines.push(`- ${block.status === 'rejected' ? '~~' : ''}${block.text}${block.status === 'rejected' ? '~~' : ''}`);
+        if (block.kind === 'heading') {
+          const level = Math.min(6, Math.max(1, Number(block.level) || 3));
+          lines.push(`${'#'.repeat(level)} ${block.text}`, '');
+        } else if (block.kind === 'bullet') lines.push(`- ${block.status === 'rejected' ? '~~' : ''}${block.text}${block.status === 'rejected' ? '~~' : ''}`);
+        else {
+          let text = block.text;
+          if (block.status !== 'rejected' && block.kind === 'code') {
+            const fence = '```' + (block.language || '');
+            text = fence + '\n' + text + '\n' + fence;
+          } else if (block.status !== 'rejected' && block.kind === 'quote') {
+            text = text.split('\n').map(line => `> ${line}`).join('\n');
+          }
+          lines.push(block.status === 'rejected' ? `~~${text.replace(/\n/g, ' ')}~~` : text, '');
+        }
       }
-      const removed = message.removedRegister.find(entry => entry.blockId === block.id);
+      const removed = message.removedRegister?.find(entry => entry.blockId === block.id);
       if (block.status === 'rejected' && removed) lines.push(`  > Removed: ${removed.reason}`);
     }
     lines.push('');

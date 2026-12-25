@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A simple chat where you can select any sentence or bullet, leave a note, and sharpen the reply.">
+  <meta name="description" content="A simple chat for natural Markdown replies, with opt-in annotations and a prominent Sharpen action.">
   <meta name="color-scheme" content="dark light">
   <title>Sharpen</title>
   <link rel="stylesheet" href="./styles.css">
@@ -34,7 +34,7 @@
 
     <section id="empty-state" class="empty-state">
       <h1>What’s on your mind?</h1>
-      <p>Ask anything. Select a sentence or bullet in a reply to leave a note.</p>
+      <p>Ask anything. Choose Annotate on a reply when you want to comment on a sentence or a whole element.</p>
     </section>
 
     <section id="chat-view" class="chat-view" aria-labelledby="chat-title" hidden>
@@ -46,13 +46,16 @@
     </section>
 
     <section class="composer-area" aria-label="Write a message">
-      <div id="selection-bar" class="selection-bar" hidden>
-        <span id="selection-count">1 selected</span>
+      <div id="selection-bar" class="selection-bar" role="region" aria-label="Annotation choices" hidden>
+        <div class="selection-summary">
+          <span class="selection-kicker">Annotating</span>
+          <span id="selection-count" aria-live="polite">1 selected</span>
+        </div>
         <div class="selection-actions">
-          <button class="button quiet" type="button" data-action="quick-note" data-preset="keep">Keep</button>
-          <button class="button quiet" type="button" data-action="quick-note" data-preset="remove">Remove</button>
-          <button class="button quiet" type="button" data-action="quick-note" data-preset="edit">Edit</button>
-          <button class="button quiet" type="button" data-action="quick-note" data-preset="ask">Ask</button>
+          <button class="button outline" type="button" data-action="quick-note" data-preset="keep">Keep</button>
+          <button class="button outline" type="button" data-action="quick-note" data-preset="remove">Remove</button>
+          <button class="button outline" type="button" data-action="quick-note" data-preset="edit">Edit</button>
+          <button class="button outline" type="button" data-action="quick-note" data-preset="ask">Ask</button>
           <button class="icon-button" type="button" data-action="clear-selection" aria-label="Clear selection">×</button>
         </div>
       </div>
@@ -64,9 +67,20 @@
           <span aria-hidden="true">↑</span>
         </button>
       </form>
-      <p class="composer-hint">Select text in a reply to annotate it. Otherwise, write normally.</p>
+      <p class="composer-hint">Write normally, or choose Annotate on a reply to add a note.</p>
     </section>
   </main>
+
+  <dialog id="history-dialog" class="dialog history-dialog" aria-labelledby="history-title">
+    <div class="dialog-heading">
+      <div>
+        <p class="history-eyebrow">Read-only versions</p>
+        <h2 id="history-title">Reply history</h2>
+      </div>
+      <button class="icon-button" type="button" data-action="close-history" aria-label="Close history">×</button>
+    </div>
+    <div id="history-content" class="history-content"></div>
+  </dialog>
 
   <dialog id="settings-dialog" class="dialog" aria-labelledby="settings-title">
     <form id="settings-form">

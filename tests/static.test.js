@@ -72,3 +72,26 @@ test('Workers Builds configuration matches the dashboard and contains no secret'
   assert.deepEqual(config.previews, {});
   assert.equal(JSON.stringify(config).includes('MISTRAL_API_KEY'), false);
 });
+
+test('annotation is opt-in and touch movement cannot become a selection', () => {
+  assert.match(app, /function toggleAnnotation/);
+  assert.match(app, /annotationMode !== messageId/);
+  assert.match(app, /dragState\.pointerType !== 'mouse'/);
+  assert.match(app, /pointercancel/);
+  assert.match(styles, /touch-action:\s*pan-x pan-y/);
+  assert.match(html, /data-action="toggle-annotation"|Annotate/);
+});
+
+test('reply revisions are inspected through history instead of an automatic diff', () => {
+  assert.match(app, /data-action="open-history"/);
+  assert.match(app, /function renderHistory/);
+  assert.match(html, /id="history-dialog"/);
+  assert.doesNotMatch(app, /toggle-changes|renderChanges|openChanges/);
+  assert.doesNotMatch(styles, /change-before|change-after/);
+});
+
+test('Sharpen is the prominent primary reply action', () => {
+  assert.match(app, /button primary sharpen-button/);
+  assert.match(styles, /\.answer-actions \.sharpen-button\s*\{[^}]*min-height:\s*46px/s);
+  assert.match(styles, /\.answer-actions \.sharpen-button\s*\{[^}]*background:\s*var\(--accent\)/s);
+});
