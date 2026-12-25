@@ -23,13 +23,13 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 ## Interaction model
 
 1. The first message in a new chat creates the reply directly; there is no existing reply to classify against.
-2. After initial replies and successful revisions, the main model can generate up to ten non-duplicate, impact-ranked clarifying questions. The three highest-impact open questions stay visible as `?` markers; additional open questions sit in a collapsible “Show more” disclosure. The first new question opens automatically.
+2. After initial replies and successful revisions, the main model can generate up to ten non-duplicate, impact-ranked clarifying questions. Initial replies require at least one question unless the request is completely unambiguous or forbids questions; an empty initial result is retried once. The three highest-impact open questions stay visible as `?` markers; additional open questions sit in a collapsible “Show more” disclosure. The first new question opens automatically.
 3. Answering a proactive question saves a soft preference for the next revision. It does not change the reply or version and does not trigger a revision loop.
 4. Every later composer, selection, or note-thread message is classified by Mistral 5 Nano. The classifier returns only `{"intent":"question"}` or `{"intent":"feedback"}` using structured JSON output, temperature 0, and a 1024-token output budget.
 5. A question is answered by the configured main model using the original request, current reply, exact selection, complete surrounding element, and existing note conversation. The reply and its version number do not change.
 6. Feedback asks the configured main model for the complete revised reply in Markdown. The prompt explicitly requires structural and semantic closeness except where the feedback requires a change. Answered proactive questions are included as soft preferences.
 7. A successful revision replaces the current reply and moves the previous version into history. General feedback creates no inline note; selection feedback leaves a small note marker.
-8. If Nano returns invalid output or is unavailable, the app shows the error and preserves the user’s message. It never falls back to question-mark or keyword heuristics. Proactive-question failures leave the reply intact and show a non-blocking toast.
+8. If Nano returns invalid output or is unavailable, the app shows the error and preserves the user’s message. It never falls back to question-mark or keyword heuristics. Proactive-question failures leave the reply intact and show a persistent inline notice rather than failing silently.
 
 Change requests phrased as questions, such as “Could you shorten this?”, are explicitly covered by the classifier prompt. Follow-up messages inside a note are classified again, so a thread can contain both discussion and feedback.
 
@@ -114,7 +114,7 @@ Optional runtime settings:
 - `MISTRAL_API_URL`: upstream chat-completions URL. The default is `https://api.mistral.ai/v1/chat/completions`.
 - `MISTRAL_TIMEOUT_MS`: upstream timeout from 1000 to 120000 ms. The default is 60000 ms.
 
-**Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota. Every classified message makes a Nano call followed by a main-model call; initial replies and revisions also make a proactive-question generation call.
+**Quota warning:** the same-origin proxy is not user authentication and has no rate limiting. Before sharing a deployment, restrict the project and `/api/mistral` with Cloudflare Access or equivalent authentication and quota controls; otherwise any visitor can consume the configured Mistral quota. Every classified message makes a Nano call followed by a main-model call; initial replies and revisions also make a proactive-question generation call, and an empty initial result makes one retry.
 
 Cloudflare documentation:
 

@@ -237,6 +237,10 @@ test('clarifying question prompts and parsing enforce a ranked set capped at ten
   const payload = JSON.parse(messages[1].content);
   assert.equal(payload.currentReply, 'Current reply');
   assert.equal(payload.existingQuestions[0].question, 'Already asked?');
+  const initialMessages = createClarifyingQuestionMessages(DEFAULT_SETTINGS, { request: 'Request', content: 'Reply', initial: true, existingQuestions: [] });
+  assert.match(initialMessages[0].content, /Return 1 to 10 questions/);
+  assert.match(initialMessages[0].content, /Do not return an empty list/);
+  assert.equal(JSON.parse(initialMessages[1].content).initial, true);
   const parsed = parseClarifyingQuestions(JSON.stringify({ questions: [
     { question: 'Low impact?', quote: null, impact: 2 },
     { question: 'High impact?', quote: 'Current', impact: 10 },

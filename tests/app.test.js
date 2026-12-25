@@ -149,3 +149,55 @@ test('only the three highest-impact open questions stay visible', () => {
   assert.equal(remaining[0].id, 'question-7');
   assert.equal(remaining.some(thread => thread.id === 'answered'), false);
 });
+
+test('an empty initial question result is retried once with a stronger instruction', async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push(JSON.parse(options.body));
+    return upstream(requests.length === 1 ? '{"questions":[]}' : '{"questions":[{"question":"Who is this for?","quote":null,"impact":8}]}');
+  };
+  try {
+    const questions = await requestClarifyingQuestions(settings(), { request: 'Request', content: 'Reply', initial: true, existingQuestions: [] });
+    assert.equal(questions.length, 1);
+    assert.equal(questions[0].question, 'Who is this for?');
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].messages.length, 4);
+    assert.equal(requests[1].messages[2].content, '{"questions":[]}');
+    assert.match(requests[1].messages.at(-1).content, /at least one high-impact clarifying question/);
+    assert.match(requests[0].messages[0].content, /Return 1 to 10 questions/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('two empty initial question results fail visibly instead of returning silence', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return upstream('{"questions":[]}');
+  };
+  try {
+    await assert.rejects(requestClarifyingQuestions(settings(), { request: 'Request', content: 'Reply', initial: true, existingQuestions: [] }), /No clarifying questions were generated/);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('an empty revision question result is allowed without a retry', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return upstream('{"questions":[]}');
+  };
+  try {
+    const questions = await requestClarifyingQuestions(settings(), { request: 'Request', content: 'Reply', initial: false, existingQuestions: [] });
+    assert.deepEqual(questions, []);
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
