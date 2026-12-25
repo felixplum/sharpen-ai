@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyIntent, renderArtifact, renderRequest, renderSelectionRails, selectionContextForUnits, selectionRailUnits, splitOpenQuestions } from '../public/app.js';
+import { classifyIntent, renderArtifact, renderRequest, renderSelectionRails, renderThreadCard, selectionContextForUnits, selectionRailUnits, splitOpenQuestions } from '../public/app.js';
 import { DEFAULT_SETTINGS, INTENT_MODEL, addClarifyingQuestions, answerClarifyingQuestion, applyRevision, createArtifact } from '../public/core.js';
 
 function upstream(content, status = 200) {
@@ -99,18 +99,21 @@ test('the initial user message renders safe Markdown instead of literal asterisk
   assert.match(html, /&lt;img/);
 });
 
-test('answered questions show a regenerate action until a revision applies them', () => {
+test('regenerate action stays visible before and after answers are applied', () => {
   let counter = 0;
   const options = { idFactory: prefix => `${prefix}-${++counter}`, now: '2026-12-25T12:00:00.000Z' };
   const original = createArtifact('Original reply', options);
+  const initialHtml = renderArtifact({ id: 'chat', artifact: original });
+  assert.match(initialHtml, /data-action="regenerate"/);
   const questioned = addClarifyingQuestions(original, [{ question: 'Which audience?', quote: null, impact: 8 }], options);
   const answered = answerClarifyingQuestion(questioned, questioned.threads[0].id, 'Beginners', options);
   const pendingHtml = renderArtifact({ id: 'chat', artifact: answered });
-  assert.match(pendingHtml, /data-action="regenerate"/);
-  assert.match(pendingHtml, /Regenerate with answers/);
+  assert.match(pendingHtml, /Regenerate response/);
+  assert.match(renderThreadCard(answered.threads[0]), /data-action="regenerate"/);
   const revised = applyRevision(answered, 'Revised for beginners', { text: 'Apply the answer' }, options);
   const appliedHtml = renderArtifact({ id: 'chat', artifact: revised });
-  assert.doesNotMatch(appliedHtml, /data-action="regenerate"/);
+  assert.match(appliedHtml, /data-action="regenerate"/);
+  assert.match(renderThreadCard(revised.threads[0]), /data-action="regenerate"/);
   assert.equal(revised.threads[0].appliedVersion, 2);
 });
 

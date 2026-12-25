@@ -187,7 +187,7 @@ export function renderArtifact(chat) {
     <div class="orphan-threads"></div>
     ${error}
     <div class="answer-actions">
-      ${hasPendingClarifications(artifact) ? '<button class="button outline" type="button" data-action="regenerate">Regenerate with answers</button>' : ''}
+      <button class="button outline" type="button" data-action="regenerate">Regenerate response</button>
       <button class="button quiet" type="button" data-action="export">Export</button>
       ${versions.length > 1 ? `<button class="button quiet history-button" type="button" data-action="open-history" aria-haspopup="dialog" aria-controls="history-dialog">History <span class="history-count">${versions.length}</span></button>` : ''}
     </div>
@@ -287,7 +287,7 @@ export function splitOpenQuestions(threads) {
   return { visible: open.slice(0, 3), remaining: open.slice(3) };
 }
 
-function renderThreadCard(thread) {
+export function renderThreadCard(thread) {
   const openQuestion = thread.status === 'open';
   const clarification = isClarificationThread(thread);
   const pendingAnswer = clarification && thread.status === 'answered' && !thread.appliedVersion;
@@ -296,8 +296,8 @@ function renderThreadCard(thread) {
     <div class="thread-card-heading"><span>${heading}</span><button class="icon-button" type="button" data-action="remove-thread" data-thread-id="${escapeHtml(thread.id)}" aria-label="Delete note">×</button></div>
     ${thread.quote ? `<blockquote class="thread-quote">${escapeHtml(thread.quote)}</blockquote>` : ''}
     <div class="thread-messages">${thread.messages.map(message => renderThreadMessage(message, thread)).join('')}</div>
-    ${pendingAnswer ? '<button class="button outline thread-regenerate" type="button" data-action="regenerate">Regenerate with answers</button>' : ''}
-    ${clarification && thread.status === 'answered' ? `<p class="field-hint">${pendingAnswer ? 'Apply your answer to the current reply.' : `Applied in version ${thread.appliedVersion}.`}</p>` : ''}
+    ${clarification && thread.status === 'answered' ? '<button class="button outline thread-regenerate" type="button" data-action="regenerate">Regenerate response</button>' : ''}
+    ${clarification && thread.status === 'answered' ? `<p class="field-hint">${pendingAnswer ? 'Your answer will be included when you regenerate.' : `Applied in version ${thread.appliedVersion}. You can regenerate again.`}</p>` : ''}
     <form class="thread-form" data-thread-id="${escapeHtml(thread.id)}">
       <textarea name="message" rows="1" aria-label="${openQuestion ? 'Answer' : 'Follow-up'}" placeholder="${openQuestion ? 'Answer this question…' : 'Ask a follow-up or suggest a change…'}" required></textarea>
       <button class="button outline" type="submit">${openQuestion ? 'Answer' : 'Send'}</button>
@@ -585,15 +585,13 @@ async function handleAnnotation(text, quote = '', threadId = null, surroundingTe
   return succeeded;
 }
 
-const REGENERATE_INSTRUCTION = 'Apply the answered clarifying questions and regenerate the complete reply.';
-
 async function regenerateArtifact(chatId) {
   const chat = state.chats.find(candidate => candidate.id === chatId);
   if (!chat?.artifact || busy) return false;
-  if (!hasPendingClarifications(chat.artifact)) {
-    toast('Answer a clarifying question first.');
-    return false;
-  }
+  const applyingAnswers = hasPendingClarifications(chat.artifact);
+  const instruction = applyingAnswers
+    ? 'Apply the answered clarifying questions and regenerate the complete reply.'
+    : 'Regenerate the complete reply using the current reply and any answered clarifying questions.';
   setBusy(true, 'revision');
   errorState = null;
   clearNotice();
@@ -601,8 +599,8 @@ async function regenerateArtifact(chatId) {
   let succeeded = false;
   let revealThreadId = null;
   try {
-    const generated = await requestRevision(chat, { text: REGENERATE_INSTRUCTION });
-    const added = applyGeneratedRevision(chat, generated, { text: REGENERATE_INSTRUCTION });
+    const generated = await requestRevision(chat, { text: instruction });
+    const added = applyGeneratedRevision(chat, generated, { text: instruction });
     if (added.length) {
       openThreads.add(added[0].id);
       revealThreadId = added[0].id;
@@ -610,7 +608,7 @@ async function regenerateArtifact(chatId) {
     chat.updatedAt = new Date().toISOString();
     saveState();
     succeeded = true;
-    toast('Reply regenerated with your answers.');
+    toast(applyingAnswers ? 'Reply regenerated with your answers.' : 'Reply regenerated.');
   } catch (error) {
     errorState = { chatId, message: error instanceof Error ? error.message : 'I couldn’t regenerate the reply. Please try again.' };
     showNotice(errorState.message);
@@ -629,7 +627,7 @@ function saveClarificationAnswer(chat, thread, text) {
     openThreads.add(thread.id);
     saveState();
     render();
-    toast('Answer saved. Select Regenerate with answers to apply it.');
+    toast('Answer saved. Select Regenerate response to apply it.');
   } catch (error) {
     toast(error instanceof Error ? error.message : 'Your answer could not be saved.');
   }
