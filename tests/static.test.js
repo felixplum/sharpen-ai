@@ -35,12 +35,15 @@ test('editable instructions use plain language and avoid response schemas', () =
   assert.match(html, /Instructions for clarifying questions/);
 });
 
-test('saved settings from the broken default receive enough room and time', () => {
-  const saved = sanitizeSettings({ ...DEFAULT_SETTINGS, maxTokens: 2400, timeoutMs: 45000 });
-  assert.equal(saved.maxTokens, 4000);
+test('response length is automatic and saved overrides are ignored', () => {
+  const saved = sanitizeSettings({ ...DEFAULT_SETTINGS, maxTokens: 12000, timeoutMs: 45000 });
+  assert.equal(saved.maxTokens, DEFAULT_SETTINGS.maxTokens);
   assert.equal(saved.timeoutMs, 60000);
   assert.equal(DEFAULT_SETTINGS.maxTokens, 4000);
   assert.equal(DEFAULT_SETTINGS.timeoutMs, 90000);
+  assert.doesNotMatch(html, /settings-max-tokens|<label>Response length/);
+  assert.doesNotMatch(app, /settings-max-tokens/);
+  assert.match(app, /requestMistralContent/);
 });
 
 test('browser code never handles authorization headers or API keys', () => {
@@ -98,10 +101,21 @@ test('question conversations sit behind small toggleable note markers', () => {
   assert.match(styles, /\.thread-marker\s*\{/);
 });
 
+test('answered questions expose an explicit regeneration action', () => {
+  assert.match(app, /data-action="regenerate"/);
+  assert.match(app, /action === 'regenerate'/);
+  assert.match(app, /regenerateArtifact/);
+  assert.match(app, /hasPendingClarifications/);
+  assert.match(app, /thread-regenerate/);
+  assert.match(styles, /\.thread-regenerate\s*\{/);
+  assert.match(core, /thread\.appliedVersion = after\.version/);
+});
+
 test('intent comes from Nano structured output rather than composer heuristics', () => {
   assert.equal(INTENT_MODEL, 'mistral-5-nano');
   assert.match(app, /model: INTENT_MODEL/);
-  assert.match(app, /maxTokens: 1024/);
+  assert.match(app, /maxTokens: 256/);
+  assert.match(app, /reasoningEffort: 'low'/);
   assert.match(app, /json: true/);
   assert.match(core, /export function createIntentMessages/);
   assert.match(core, /export function parseIntent/);

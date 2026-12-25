@@ -17,6 +17,7 @@ import {
   createReplyMessages,
   createRevisionMessages,
   exportChatMarkdown,
+  hasPendingClarifications,
   isValidChat,
   parseClarifyingQuestions,
   parseGeneratedResponse,
@@ -233,6 +234,21 @@ test('answering a proactive question saves a soft preference without revising', 
   assert.deepEqual(clarificationContext(answered), [{ question: 'Which audience?', answer: 'Beginners', quote: '' }]);
   assert.equal(questionContext(answered)[0].question, 'Which audience?');
   assert.throws(() => answerClarifyingQuestion(answered, threadId, 'Again', options()), /Question not found/);
+});
+
+test('a revision applies pending answers and keeps them as context', () => {
+  const original = createArtifact('Original text', options());
+  const questioned = addClarifyingQuestions(original, [{ question: 'Which audience?', quote: '', impact: 8 }], options());
+  const answered = answerClarifyingQuestion(questioned, questioned.threads[0].id, 'Beginners', options());
+  assert.equal(hasPendingClarifications(answered), true);
+  const revised = applyRevision(answered, 'Revised for beginners', { text: 'Apply the answer' }, options());
+  assert.equal(revised.version, 2);
+  assert.equal(revised.threads[0].appliedVersion, 2);
+  assert.equal(hasPendingClarifications(revised), false);
+  assert.deepEqual(clarificationContext(revised), [{ question: 'Which audience?', answer: 'Beginners', quote: '' }]);
+  const chat = createChat('Explain this', options());
+  chat.artifact = revised;
+  assert.equal(isValidChat(chat), true);
 });
 
 test('combined generated responses require a complete reply and a questions list', () => {

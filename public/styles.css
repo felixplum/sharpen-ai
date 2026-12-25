@@ -703,6 +703,10 @@ th {
   text-transform: none;
 }
 
+.thread-regenerate {
+  margin: 0.75rem 0 0.35rem;
+}
+
 .thread-form {
   display: flex;
   align-items: flex-end;
@@ -989,8 +993,7 @@ th {
   margin: -1.25rem -1.25rem 1rem;
 }
 
-#settings-form > label,
-.settings-row label {
+#settings-form > label {
   display: grid;
   gap: 0.35rem;
   margin-bottom: 1rem;
@@ -1012,12 +1015,6 @@ th {
 
 #settings-form textarea {
   resize: vertical;
-}
-
-.settings-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1rem;
 }
 
 .dialog-actions {
@@ -1057,11 +1054,6 @@ th {
 
   .answer {
     padding: 1rem;
-  }
-
-  .settings-row {
-    grid-template-columns: 1fr;
-    gap: 0;
   }
 
   .header-actions {

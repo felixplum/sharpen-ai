@@ -15,13 +15,14 @@ import {
   createReplyMessages,
   createRevisionMessages,
   exportChatMarkdown,
+  hasPendingClarifications,
   isValidChat,
   parseGeneratedResponse,
   parseIntent,
   questionContext,
   removeThread
 } from './core.js';
-import { extractMessageContent, requestMistral } from './mistral.js';
+import { extractMessageContent, requestMistral, requestMistralContent } from './mistral.js';
 import { escapeHtml, renderMarkdown } from './markdown.js';
 
 const STATE_KEY = 'sharpen.chat.v3';
@@ -59,7 +60,7 @@ export function sanitizeSettings(candidate) {
     model: typeof merged.model === 'string' && /^[a-zA-Z0-9._-]{1,120}$/.test(merged.model) ? merged.model : DEFAULT_SETTINGS.model,
     apiRoute: typeof merged.apiRoute === 'string' && /^\/(?!\/)/.test(merged.apiRoute) ? merged.apiRoute : DEFAULT_SETTINGS.apiRoute,
     temperature: numberOr(merged.temperature, DEFAULT_SETTINGS.temperature, 0, 1.5),
-    maxTokens: Math.round(numberOr(merged.maxTokens, DEFAULT_SETTINGS.maxTokens, 4000, 16384)),
+    maxTokens: DEFAULT_SETTINGS.maxTokens,
     timeoutMs: Math.round(numberOr(merged.timeoutMs, DEFAULT_SETTINGS.timeoutMs, 60000, 120000)),
     replyPrompt: typeof merged.replyPrompt === 'string' && merged.replyPrompt.trim() ? merged.replyPrompt : DEFAULT_SETTINGS.replyPrompt,
     revisePrompt: typeof merged.revisePrompt === 'string' && merged.revisePrompt.trim() ? merged.revisePrompt : DEFAULT_SETTINGS.revisePrompt,
@@ -176,7 +177,7 @@ function renderWaiting(chat) {
   return `<div class="answer-error">${escapeHtml(errorState.message)} <button class="button outline" type="button" data-action="retry-initial">Try again</button></div>`;
 }
 
-function renderArtifact(chat) {
+export function renderArtifact(chat) {
   const artifact = chat.artifact;
   const versions = artifactVersions(artifact);
   const error = errorState?.chatId === chat.id ? `<div class="answer-error">${escapeHtml(errorState.message)} Your message is still here.</div>` : '';
@@ -186,6 +187,7 @@ function renderArtifact(chat) {
     <div class="orphan-threads"></div>
     ${error}
     <div class="answer-actions">
+      ${hasPendingClarifications(artifact) ? '<button class="button outline" type="button" data-action="regenerate">Regenerate with answers</button>' : ''}
       <button class="button quiet" type="button" data-action="export">Export</button>
       ${versions.length > 1 ? `<button class="button quiet history-button" type="button" data-action="open-history" aria-haspopup="dialog" aria-controls="history-dialog">History <span class="history-count">${versions.length}</span></button>` : ''}
     </div>
@@ -265,8 +267,10 @@ function findThreadAnchor(content, quote) {
   return null;
 }
 
-function renderThreadMessage(message) {
-  const applied = message.intent === 'feedback' && message.appliedVersion ? `<span class="thread-applied">Applied in version ${message.appliedVersion}</span>` : message.intent === 'answer' ? '<span class="thread-applied">Saved for next revision</span>' : '';
+function renderThreadMessage(message, thread) {
+  let applied = '';
+  if (message.intent === 'feedback' && message.appliedVersion) applied = `<span class="thread-applied">Applied in version ${message.appliedVersion}</span>`;
+  else if (message.intent === 'answer') applied = `<span class="thread-applied">${thread.appliedVersion ? `Applied in version ${thread.appliedVersion}` : 'Ready to regenerate'}</span>`;
   return `<div class="thread-message ${escapeHtml(message.role)}">
     <div class="thread-message-role">${message.role === 'user' ? 'You' : 'Sharpen'}${applied}</div>
     <div class="thread-message-text">${message.role === 'assistant' ? renderMarkdown(message.text) : escapeHtml(message.text)}</div>
@@ -286,12 +290,14 @@ export function splitOpenQuestions(threads) {
 function renderThreadCard(thread) {
   const openQuestion = thread.status === 'open';
   const clarification = isClarificationThread(thread);
+  const pendingAnswer = clarification && thread.status === 'answered' && !thread.appliedVersion;
   const heading = openQuestion ? 'Question' : clarification ? 'Clarifying question' : 'Note';
   return `<section class="thread-card">
     <div class="thread-card-heading"><span>${heading}</span><button class="icon-button" type="button" data-action="remove-thread" data-thread-id="${escapeHtml(thread.id)}" aria-label="Delete note">×</button></div>
     ${thread.quote ? `<blockquote class="thread-quote">${escapeHtml(thread.quote)}</blockquote>` : ''}
-    <div class="thread-messages">${thread.messages.map(renderThreadMessage).join('')}</div>
-    ${clarification && thread.status === 'answered' ? '<p class="field-hint">Your answer will be considered in the next revision.</p>' : ''}
+    <div class="thread-messages">${thread.messages.map(message => renderThreadMessage(message, thread)).join('')}</div>
+    ${pendingAnswer ? '<button class="button outline thread-regenerate" type="button" data-action="regenerate">Regenerate with answers</button>' : ''}
+    ${clarification && thread.status === 'answered' ? `<p class="field-hint">${pendingAnswer ? 'Apply your answer to the current reply.' : `Applied in version ${thread.appliedVersion}.`}</p>` : ''}
     <form class="thread-form" data-thread-id="${escapeHtml(thread.id)}">
       <textarea name="message" rows="1" aria-label="${openQuestion ? 'Answer' : 'Follow-up'}" placeholder="${openQuestion ? 'Answer this question…' : 'Ask a follow-up or suggest a change…'}" required></textarea>
       <button class="button outline" type="submit">${openQuestion ? 'Answer' : 'Send'}</button>
@@ -441,7 +447,8 @@ export async function classifyIntent(currentSettings, text, context = {}) {
   const data = await requestMistral(currentSettings, createIntentMessages(text, context), {
     model: INTENT_MODEL,
     temperature: 1,
-    maxTokens: 1024,
+    maxTokens: 256,
+    reasoningEffort: 'low',
     json: true,
     timeoutMs: Math.min(currentSettings.timeoutMs, 30000)
   });
@@ -458,8 +465,8 @@ async function generateInitialArtifact(chatId) {
   let created = false;
   let revealThreadId = null;
   try {
-    const data = await requestMistral(settings, createReplyMessages(settings, chat.request.text), { json: true });
-    const generated = parseGeneratedResponse(extractMessageContent(data));
+    const content = await requestMistralContent(settings, createReplyMessages(settings, chat.request.text), { json: true });
+    const generated = parseGeneratedResponse(content);
     const artifact = addClarifyingQuestions(createArtifact(generated.content), generated.questions);
     const firstQuestion = artifact.threads.find(thread => thread.status === 'open');
     chat.artifact = artifact;
@@ -492,6 +499,27 @@ async function sendInitialMessage(text) {
   await generateInitialArtifact(chat.id);
 }
 
+async function requestRevision(chat, feedback) {
+  const content = await requestMistralContent(settings, createRevisionMessages(settings, {
+    request: chat.request.text,
+    content: chat.artifact.content,
+    quote: feedback.quote || '',
+    surroundingText: feedback.surroundingText || '',
+    text: feedback.text,
+    messages: feedback.messages || [],
+    clarifications: clarificationContext(chat.artifact),
+    existingQuestions: questionContext(chat.artifact)
+  }), { json: true });
+  return parseGeneratedResponse(content);
+}
+
+function applyGeneratedRevision(chat, generated, feedback) {
+  const beforeQuestionIds = new Set(chat.artifact.threads.map(candidate => candidate.id));
+  chat.artifact = applyRevision(chat.artifact, generated.content, feedback);
+  chat.artifact = addClarifyingQuestions(chat.artifact, generated.questions);
+  return chat.artifact.threads.filter(candidate => !beforeQuestionIds.has(candidate.id));
+}
+
 async function handleAnnotation(text, quote = '', threadId = null, surroundingText = '') {
   const chat = activeChat();
   if (!chat?.artifact || busy) return false;
@@ -509,7 +537,7 @@ async function handleAnnotation(text, quote = '', threadId = null, surroundingTe
     const intent = await classifyIntent(settings, text, { quote, surroundingText: contextText, messages: thread?.messages });
     if (intent === 'question') {
       setBusy(true, 'question');
-      const data = await requestMistral(settings, createQuestionMessages(settings, {
+      const answer = await requestMistralContent(settings, createQuestionMessages(settings, {
         request: chat.request.text,
         content: chat.artifact.content,
         quote,
@@ -518,28 +546,14 @@ async function handleAnnotation(text, quote = '', threadId = null, surroundingTe
         messages: thread?.messages,
         clarifications: clarificationContext(chat.artifact)
       }));
-      const answer = extractMessageContent(data);
       chat.artifact = addQuestionToThread(chat.artifact, { threadId, quote, surroundingText: contextText, question: text, answer });
       const savedThreadId = threadId || chat.artifact.threads.at(-1).id;
       openThreads.add(savedThreadId);
       revealThreadId = savedThreadId;
     } else {
       setBusy(true, 'revision');
-      const data = await requestMistral(settings, createRevisionMessages(settings, {
-        request: chat.request.text,
-        content: chat.artifact.content,
-        quote,
-        surroundingText: contextText,
-        text,
-        messages: thread?.messages,
-        clarifications: clarificationContext(chat.artifact),
-        existingQuestions: questionContext(chat.artifact)
-      }), { json: true });
-      const generated = parseGeneratedResponse(extractMessageContent(data));
-      const beforeQuestionIds = new Set(chat.artifact.threads.map(candidate => candidate.id));
-      chat.artifact = applyRevision(chat.artifact, generated.content, { threadId, quote, surroundingText: contextText, text });
-      chat.artifact = addClarifyingQuestions(chat.artifact, generated.questions);
-      const added = chat.artifact.threads.filter(candidate => !beforeQuestionIds.has(candidate.id));
+      const generated = await requestRevision(chat, { threadId, quote, surroundingText: contextText, text, messages: thread?.messages });
+      const added = applyGeneratedRevision(chat, generated, { threadId, quote, surroundingText: contextText, text });
       if (added.length) {
         openThreads.add(added[0].id);
         revealThreadId = added[0].id;
@@ -571,6 +585,43 @@ async function handleAnnotation(text, quote = '', threadId = null, surroundingTe
   return succeeded;
 }
 
+const REGENERATE_INSTRUCTION = 'Apply the answered clarifying questions and regenerate the complete reply.';
+
+async function regenerateArtifact(chatId) {
+  const chat = state.chats.find(candidate => candidate.id === chatId);
+  if (!chat?.artifact || busy) return false;
+  if (!hasPendingClarifications(chat.artifact)) {
+    toast('Answer a clarifying question first.');
+    return false;
+  }
+  setBusy(true, 'revision');
+  errorState = null;
+  clearNotice();
+  render();
+  let succeeded = false;
+  let revealThreadId = null;
+  try {
+    const generated = await requestRevision(chat, { text: REGENERATE_INSTRUCTION });
+    const added = applyGeneratedRevision(chat, generated, { text: REGENERATE_INSTRUCTION });
+    if (added.length) {
+      openThreads.add(added[0].id);
+      revealThreadId = added[0].id;
+    }
+    chat.updatedAt = new Date().toISOString();
+    saveState();
+    succeeded = true;
+    toast('Reply regenerated with your answers.');
+  } catch (error) {
+    errorState = { chatId, message: error instanceof Error ? error.message : 'I couldn’t regenerate the reply. Please try again.' };
+    showNotice(errorState.message);
+  } finally {
+    setBusy(false);
+    render();
+    if (revealThreadId) requestAnimationFrame(() => document.querySelector(`.thread-attachment[data-thread-id="${revealThreadId}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+  }
+  return succeeded;
+}
+
 function saveClarificationAnswer(chat, thread, text) {
   try {
     chat.artifact = answerClarifyingQuestion(chat.artifact, thread.id, text);
@@ -578,7 +629,7 @@ function saveClarificationAnswer(chat, thread, text) {
     openThreads.add(thread.id);
     saveState();
     render();
-    toast('Answer saved for the next revision.');
+    toast('Answer saved. Select Regenerate with answers to apply it.');
   } catch (error) {
     toast(error instanceof Error ? error.message : 'Your answer could not be saved.');
   }
@@ -616,7 +667,6 @@ function handleSelectionSubmit(event) {
 function fillSettingsForm(candidate = settings) {
   byId('settings-model').value = candidate.model;
   byId('settings-temperature').value = String(candidate.temperature);
-  byId('settings-max-tokens').value = String(candidate.maxTokens);
   byId('settings-reply-prompt').value = candidate.replyPrompt;
   byId('settings-revise-prompt').value = candidate.revisePrompt;
   byId('settings-question-prompt').value = candidate.questionPrompt;
@@ -667,6 +717,7 @@ function handleDocumentClick(event) {
       fillSettingsForm(DEFAULT_SETTINGS);
       toast('Starting points loaded. Save settings to apply them.');
     } else if (action === 'retry-initial' && chat) generateInitialArtifact(chat.id);
+    else if (action === 'regenerate' && chat) regenerateArtifact(chat.id);
     else if (action === 'select-unit') {
       const content = actionElement.closest('.artifact-content');
       const unit = actionElement.parentElement;
@@ -735,7 +786,6 @@ function init() {
       ...settings,
       model: byId('settings-model').value,
       temperature: Number(byId('settings-temperature').value),
-      maxTokens: Number(byId('settings-max-tokens').value),
       replyPrompt: byId('settings-reply-prompt').value,
       revisePrompt: byId('settings-revise-prompt').value,
       questionPrompt: byId('settings-question-prompt').value,

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyIntent, renderRequest, renderSelectionRails, selectionContextForUnits, selectionRailUnits, splitOpenQuestions } from '../public/app.js';
-import { DEFAULT_SETTINGS, INTENT_MODEL } from '../public/core.js';
+import { classifyIntent, renderArtifact, renderRequest, renderSelectionRails, selectionContextForUnits, selectionRailUnits, splitOpenQuestions } from '../public/app.js';
+import { DEFAULT_SETTINGS, INTENT_MODEL, addClarifyingQuestions, answerClarifyingQuestion, applyRevision, createArtifact } from '../public/core.js';
 
 function upstream(content, status = 200) {
   return new Response(JSON.stringify(status === 200 ? {
@@ -27,7 +27,8 @@ test('Nano classifies a change request phrased as a question as feedback', async
     assert.equal(requests[0].model, INTENT_MODEL);
     assert.equal(requests[0].model, 'mistral-5-nano');
     assert.equal(requests[0].temperature, 1);
-    assert.equal(requests[0].maxTokens, 1024);
+    assert.equal(requests[0].maxTokens, 256);
+    assert.equal(requests[0].reasoningEffort, 'low');
     assert.equal(requests[0].json, true);
     assert.match(requests[0].messages[0].content, /change requests phrased as questions/);
     const payload = JSON.parse(requests[0].messages[1].content);
@@ -96,6 +97,21 @@ test('the initial user message renders safe Markdown instead of literal asterisk
   assert.doesNotMatch(html, /\*\*bold text\*\*/);
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /&lt;img/);
+});
+
+test('answered questions show a regenerate action until a revision applies them', () => {
+  let counter = 0;
+  const options = { idFactory: prefix => `${prefix}-${++counter}`, now: '2026-12-25T12:00:00.000Z' };
+  const original = createArtifact('Original reply', options);
+  const questioned = addClarifyingQuestions(original, [{ question: 'Which audience?', quote: null, impact: 8 }], options);
+  const answered = answerClarifyingQuestion(questioned, questioned.threads[0].id, 'Beginners', options);
+  const pendingHtml = renderArtifact({ id: 'chat', artifact: answered });
+  assert.match(pendingHtml, /data-action="regenerate"/);
+  assert.match(pendingHtml, /Regenerate with answers/);
+  const revised = applyRevision(answered, 'Revised for beginners', { text: 'Apply the answer' }, options);
+  const appliedHtml = renderArtifact({ id: 'chat', artifact: revised });
+  assert.doesNotMatch(appliedHtml, /data-action="regenerate"/);
+  assert.equal(revised.threads[0].appliedVersion, 2);
 });
 
 test('element selection includes the exact units and complete surrounding elements', () => {
