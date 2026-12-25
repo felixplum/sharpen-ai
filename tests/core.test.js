@@ -204,9 +204,12 @@ test('proactive questions create open note threads without changing the reply', 
   assert.equal(questioned.version, original.version);
   assert.equal(questioned.threads.length, 2);
   assert.equal(questioned.threads[0].status, 'open');
+  assert.equal(questioned.threads[0].impact, 9);
   assert.equal(questioned.threads[0].messages[0].intent, 'clarification');
   const deduped = addClarifyingQuestions(questioned, [{ question: 'Which audience is this for?', quote: null, impact: 9 }], options());
   assert.equal(deduped.threads.length, 2);
+  const capped = addClarifyingQuestions(original, Array.from({ length: 12 }, (_, index) => ({ question: `Question ${index + 1}?`, quote: null, impact: index + 1 })), options());
+  assert.equal(capped.threads.length, 10);
 });
 
 test('answering a proactive question saves a soft preference without revising', () => {
@@ -223,13 +226,13 @@ test('answering a proactive question saves a soft preference without revising', 
   assert.throws(() => answerClarifyingQuestion(answered, threadId, 'Again', options()), /Question not found/);
 });
 
-test('clarifying question prompts and parsing enforce a small ranked set', () => {
+test('clarifying question prompts and parsing enforce a ranked set capped at ten', () => {
   const messages = createClarifyingQuestionMessages(DEFAULT_SETTINGS, {
     request: 'Original request',
     content: 'Current reply',
     existingQuestions: [{ question: 'Already asked?', answer: '', quote: '' }]
   });
-  assert.match(messages[0].content, /0 to 3 questions/);
+  assert.match(messages[0].content, /0 to 10 questions/);
   assert.match(messages[0].content, /Do not repeat existing questions/);
   const payload = JSON.parse(messages[1].content);
   assert.equal(payload.currentReply, 'Current reply');
@@ -241,8 +244,12 @@ test('clarifying question prompts and parsing enforce a small ranked set', () =>
     { question: 'Middle?', quote: null, impact: 5 },
     { question: 'Extra?', quote: null, impact: 4 }
   ] }));
-  assert.deepEqual(parsed.map(question => question.question), ['High impact?', 'Middle?', 'Extra?']);
+  assert.deepEqual(parsed.map(question => question.question), ['High impact?', 'Middle?', 'Extra?', 'Low impact?']);
   assert.equal(parsed[0].quote, 'Current');
+  const capped = parseClarifyingQuestions({ questions: Array.from({ length: 12 }, (_, index) => ({ question: `Question ${index + 1}?`, quote: null, impact: index + 1 })) });
+  assert.equal(capped.length, 10);
+  assert.equal(capped[0].impact, 10);
+  assert.equal(capped.at(-1).impact, 3);
   assert.throws(() => parseClarifyingQuestions('not json'), /invalid JSON/);
   assert.throws(() => parseClarifyingQuestions('{"questions":{}}'), /invalid response/);
 });

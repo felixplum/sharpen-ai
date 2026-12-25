@@ -11,7 +11,7 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 - Leaves the native browser context menu, including copy, unchanged
 - Uses `mistral-5-nano` to classify each subsequent message as a question or feedback
 - Answers questions without changing the reply and keeps the conversation in a toggleable note thread
-- Generates up to three high-impact clarifying questions after replies and revisions, shown as `?` note markers with the first new question opened
+- Generates and retains up to ten high-impact clarifying questions after replies and revisions; the three highest-impact open questions stay visible and the rest are collapsible
 - Saves answers to proactive questions as soft preferences for the next revision without changing the current version
 - Places selection notes near the relevant passage and general notes at the top of the reply
 - Revises the complete reply in place when feedback is given, asking the model to stay as close as possible otherwise
@@ -23,7 +23,7 @@ There is no annotate mode, no ask/edit/remove mode selector, and no inline stack
 ## Interaction model
 
 1. The first message in a new chat creates the reply directly; there is no existing reply to classify against.
-2. After initial replies and successful revisions, the main model can generate up to three non-duplicate, impact-ranked clarifying questions. The first new question opens automatically; the others remain behind `?` markers.
+2. After initial replies and successful revisions, the main model can generate up to ten non-duplicate, impact-ranked clarifying questions. The three highest-impact open questions stay visible as `?` markers; additional open questions sit in a collapsible “Show more” disclosure. The first new question opens automatically.
 3. Answering a proactive question saves a soft preference for the next revision. It does not change the reply or version and does not trigger a revision loop.
 4. Every later composer, selection, or note-thread message is classified by Mistral 5 Nano. The classifier returns only `{"intent":"question"}` or `{"intent":"feedback"}` using structured JSON output, temperature 0, and a 1024-token output budget.
 5. A question is answered by the configured main model using the original request, current reply, exact selection, complete surrounding element, and existing note conversation. The reply and its version number do not change.

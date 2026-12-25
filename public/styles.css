@@ -527,6 +527,23 @@ th {
   display: none;
 }
 
+.question-more {
+  width: 100%;
+  margin-top: 0.5rem;
+}
+
+.question-more summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.question-more-list {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
 .thread-attachment {
   position: relative;
   margin: 0.35rem 0 0.85rem;

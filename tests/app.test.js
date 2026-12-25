@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyIntent, renderRequest, requestClarifyingQuestions, selectionSurroundingText } from '../public/app.js';
+import { classifyIntent, renderRequest, requestClarifyingQuestions, selectionSurroundingText, splitOpenQuestions } from '../public/app.js';
 import { DEFAULT_SETTINGS, INTENT_MODEL } from '../public/core.js';
 
 function upstream(content, status = 200) {
@@ -127,9 +127,25 @@ test('proactive questions use the main model with a bounded structured request',
     assert.equal(request.model, DEFAULT_SETTINGS.model);
     assert.equal(request.json, true);
     assert.equal(request.maxTokens, 2000);
-    assert.match(request.messages[0].content, /0 to 3 questions/);
+    assert.match(request.messages[0].content, /0 to 10 questions/);
     assert.equal(JSON.parse(request.messages[1].content).currentReply, 'Reply');
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('only the three highest-impact open questions stay visible', () => {
+  const threads = Array.from({ length: 10 }, (_, index) => ({
+    id: `question-${index + 1}`,
+    status: 'open',
+    impact: index + 1,
+    createdAt: `2026-12-24T12:00:${String(index).padStart(2, '0')}.000Z`,
+    messages: [{ intent: 'clarification' }]
+  }));
+  threads.push({ id: 'answered', status: 'answered', impact: 10, createdAt: '', messages: [{ intent: 'clarification' }] });
+  const { visible, remaining } = splitOpenQuestions(threads);
+  assert.deepEqual(visible.map(thread => thread.id), ['question-10', 'question-9', 'question-8']);
+  assert.equal(remaining.length, 7);
+  assert.equal(remaining[0].id, 'question-7');
+  assert.equal(remaining.some(thread => thread.id === 'answered'), false);
 });

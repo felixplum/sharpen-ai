@@ -124,5 +124,9 @@ test('proactive clarifying questions return as open toggleable threads', () => {
   assert.match(app, /open-question/);
   assert.match(core, /export function createClarifyingQuestionMessages/);
   assert.match(core, /export function parseClarifyingQuestions/);
+  assert.match(core, /slice\(0, 10\)/);
+  assert.match(app, /open\.slice\(0, 3\)/);
+  assert.match(app, /open\.slice\(3\)/);
   assert.match(styles, /\.thread-marker\.open-question/);
+  assert.match(styles, /\.question-more\s*\{/);
 });

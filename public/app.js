@@ -247,9 +247,19 @@ function renderThreadMessage(message) {
   </div>`;
 }
 
+function isClarificationThread(thread) {
+  return thread.messages.some(message => message.intent === 'clarification');
+}
+
+export function splitOpenQuestions(threads) {
+  const open = threads.filter(thread => thread.status === 'open' && isClarificationThread(thread)).sort((a, b) =>
+    (Number(b.impact) || 0) - (Number(a.impact) || 0) || String(a.createdAt).localeCompare(String(b.createdAt)));
+  return { visible: open.slice(0, 3), remaining: open.slice(3) };
+}
+
 function renderThreadCard(thread) {
   const openQuestion = thread.status === 'open';
-  const clarification = thread.messages.some(message => message.intent === 'clarification');
+  const clarification = isClarificationThread(thread);
   const heading = openQuestion ? 'Question' : clarification ? 'Clarifying question' : 'Note';
   return `<section class="thread-card">
     <div class="thread-card-heading"><span>${heading}</span><button class="icon-button" type="button" data-action="remove-thread" data-thread-id="${escapeHtml(thread.id)}" aria-label="Delete note">×</button></div>
@@ -278,7 +288,10 @@ function placeThreads(chat) {
   if (!content || !chat.artifact) return;
   const general = document.querySelector('.general-threads');
   const orphaned = document.querySelector('.orphan-threads');
+  const { remaining } = splitOpenQuestions(chat.artifact.threads);
+  const remainingIds = new Set(remaining.map(thread => thread.id));
   for (const thread of chat.artifact.threads) {
+    if (remainingIds.has(thread.id)) continue;
     const html = renderThreadAttachment(thread);
     if (!thread.quote) {
       general?.insertAdjacentHTML('beforeend', html);
@@ -287,6 +300,15 @@ function placeThreads(chat) {
     const anchor = findThreadAnchor(content, thread.quote);
     if (anchor) anchor.insertAdjacentHTML('afterend', html);
     else orphaned?.insertAdjacentHTML('beforeend', html);
+  }
+  if (remaining.length && general) {
+    const details = document.createElement('details');
+    details.className = 'question-more';
+    details.open = remaining.some(thread => openThreads.has(thread.id));
+    details.innerHTML = `<summary>Show ${remaining.length} more question${remaining.length === 1 ? '' : 's'}</summary><div class="question-more-list"></div>`;
+    general.appendChild(details);
+    const list = details.querySelector('.question-more-list');
+    for (const thread of remaining) list.insertAdjacentHTML('beforeend', renderThreadAttachment(thread));
   }
 }
 
