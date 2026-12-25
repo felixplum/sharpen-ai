@@ -4,18 +4,24 @@ import {
   DEFAULT_SETTINGS,
   INTENT_MODEL,
   SCHEMA_VERSION,
+  addClarifyingQuestions,
   addQuestionToThread,
+  answerClarifyingQuestion,
   applyRevision,
   artifactVersions,
+  clarificationContext,
   createArtifact,
   createChat,
+  createClarifyingQuestionMessages,
   createIntentMessages,
   createQuestionMessages,
   createReplyMessages,
   createRevisionMessages,
   exportChatMarkdown,
   isValidChat,
+  parseClarifyingQuestions,
   parseIntent,
+  questionContext,
   removeThread
 } from '../public/core.js';
 
@@ -53,7 +59,7 @@ test('a new reply starts at version one with empty history and threads', () => {
 
 test('selection feedback replaces the current reply and preserves the previous version', () => {
   const original = createArtifact('Original text', options());
-  const revised = applyRevision(original, 'Revised text', { quote: 'Original', text: 'Make it shorter' }, options());
+  const revised = applyRevision(original, 'Revised text', { quote: 'Original', surroundingText: 'Original text', text: 'Make it shorter' }, options());
   assert.equal(original.content, 'Original text');
   assert.equal(original.version, 1);
   assert.equal(revised.content, 'Revised text');
@@ -62,6 +68,7 @@ test('selection feedback replaces the current reply and preserves the previous v
   assert.deepEqual(revised.history[0], { version: 1, content: 'Original text', note: 'Initial reply', createdAt: NOW });
   assert.equal(revised.threads.length, 1);
   assert.equal(revised.threads[0].quote, 'Original');
+  assert.equal(revised.threads[0].surroundingText, 'Original text');
   assert.equal(revised.threads[0].messages[0].intent, 'feedback');
   assert.equal(revised.threads[0].messages[0].appliedVersion, 2);
   assert.deepEqual(artifactVersions(revised).map(version => version.content), ['Original text', 'Revised text']);
@@ -130,8 +137,10 @@ test('revision messages include the current reply, focus, feedback, and thread c
     request: 'Original request',
     content: 'Current reply',
     quote: 'Selected passage',
+    surroundingText: 'The complete surrounding paragraph',
     text: 'Make this shorter',
-    messages: [{ role: 'user', text: 'Earlier question', intent: 'question' }, { role: 'assistant', text: 'Earlier answer' }]
+    messages: [{ role: 'user', text: 'Earlier question', intent: 'question' }, { role: 'assistant', text: 'Earlier answer' }],
+    clarifications: [{ question: 'Which audience?', answer: 'Beginners', quote: '' }]
   });
   assert.match(messages[0].content, /Stay as close as possible/);
   assert.match(messages[0].content, /not a diff/);
@@ -139,8 +148,10 @@ test('revision messages include the current reply, focus, feedback, and thread c
   assert.equal(payload.originalRequest, 'Original request');
   assert.equal(payload.currentReply, 'Current reply');
   assert.equal(payload.selectedText, 'Selected passage');
+  assert.equal(payload.surroundingText, 'The complete surrounding paragraph');
   assert.equal(payload.feedback, 'Make this shorter');
   assert.equal(payload.conversation.length, 2);
+  assert.equal(payload.clarifications[0].answer, 'Beginners');
 });
 
 test('question messages answer without requesting a rewrite', () => {
@@ -148,18 +159,22 @@ test('question messages answer without requesting a rewrite', () => {
     request: 'Original request',
     content: 'Current reply',
     quote: '',
+    surroundingText: 'Whole surrounding element',
     text: 'Why is this true?',
-    messages: []
+    messages: [],
+    clarifications: [{ question: 'Which audience?', answer: 'Beginners', quote: '' }]
   });
   assert.match(messages[0].content, /Do not return the current reply or a revised version/);
   const payload = JSON.parse(messages[1].content);
   assert.equal(payload.selectedText, null);
+  assert.equal(payload.surroundingText, 'Whole surrounding element');
+  assert.equal(payload.clarifications[0].answer, 'Beginners');
   assert.equal(payload.question, 'Why is this true?');
 });
 
 test('intent classification is delegated to Mistral 5 Nano with change requests phrased as questions covered', () => {
   assert.equal(INTENT_MODEL, 'mistral-5-nano');
-  const messages = createIntentMessages('Could you shorten this?', { quote: 'A long passage', messages: [] });
+  const messages = createIntentMessages('Could you shorten this?', { quote: 'A long passage', surroundingText: 'The full paragraph', messages: [] });
   assert.match(messages[0].content, /change requests phrased as questions/);
   assert.match(messages[0].content, /do not answer the user’s message/);
   assert.match(messages[0].content, /\{"intent":"question"\}/);
@@ -167,6 +182,7 @@ test('intent classification is delegated to Mistral 5 Nano with change requests 
   const payload = JSON.parse(messages[1].content);
   assert.equal(payload.message, 'Could you shorten this?');
   assert.equal(payload.selectedText, 'A long passage');
+  assert.equal(payload.surroundingText, 'The full paragraph');
 });
 
 test('intent parsing accepts only structured question or feedback results', () => {
@@ -176,6 +192,59 @@ test('intent parsing accepts only structured question or feedback results', () =
   assert.throws(() => parseIntent('?'), /invalid JSON/);
   assert.throws(() => parseIntent('{"intent":"other"}'), /unknown intent/);
   assert.throws(() => parseIntent('{"answer":"feedback"}'), /unknown intent/);
+});
+
+test('proactive questions create open note threads without changing the reply', () => {
+  const original = createArtifact('Original text', options());
+  const questioned = addClarifyingQuestions(original, [
+    { question: 'Which audience is this for?', quote: null, impact: 9 },
+    { question: 'Should the example be shorter?', quote: 'Original', impact: 7 }
+  ], options());
+  assert.equal(questioned.content, original.content);
+  assert.equal(questioned.version, original.version);
+  assert.equal(questioned.threads.length, 2);
+  assert.equal(questioned.threads[0].status, 'open');
+  assert.equal(questioned.threads[0].messages[0].intent, 'clarification');
+  const deduped = addClarifyingQuestions(questioned, [{ question: 'Which audience is this for?', quote: null, impact: 9 }], options());
+  assert.equal(deduped.threads.length, 2);
+});
+
+test('answering a proactive question saves a soft preference without revising', () => {
+  const original = createArtifact('Original text', options());
+  const questioned = addClarifyingQuestions(original, [{ question: 'Which audience?', quote: '', impact: 8 }], options());
+  const threadId = questioned.threads[0].id;
+  const answered = answerClarifyingQuestion(questioned, threadId, 'Beginners', options());
+  assert.equal(answered.content, original.content);
+  assert.equal(answered.version, original.version);
+  assert.equal(answered.threads[0].status, 'answered');
+  assert.equal(answered.threads[0].messages.at(-1).intent, 'answer');
+  assert.deepEqual(clarificationContext(answered), [{ question: 'Which audience?', answer: 'Beginners', quote: '' }]);
+  assert.equal(questionContext(answered)[0].question, 'Which audience?');
+  assert.throws(() => answerClarifyingQuestion(answered, threadId, 'Again', options()), /Question not found/);
+});
+
+test('clarifying question prompts and parsing enforce a small ranked set', () => {
+  const messages = createClarifyingQuestionMessages(DEFAULT_SETTINGS, {
+    request: 'Original request',
+    content: 'Current reply',
+    existingQuestions: [{ question: 'Already asked?', answer: '', quote: '' }]
+  });
+  assert.match(messages[0].content, /0 to 3 questions/);
+  assert.match(messages[0].content, /Do not repeat existing questions/);
+  const payload = JSON.parse(messages[1].content);
+  assert.equal(payload.currentReply, 'Current reply');
+  assert.equal(payload.existingQuestions[0].question, 'Already asked?');
+  const parsed = parseClarifyingQuestions(JSON.stringify({ questions: [
+    { question: 'Low impact?', quote: null, impact: 2 },
+    { question: 'High impact?', quote: 'Current', impact: 10 },
+    { question: 'High impact?', quote: 'Current', impact: 10 },
+    { question: 'Middle?', quote: null, impact: 5 },
+    { question: 'Extra?', quote: null, impact: 4 }
+  ] }));
+  assert.deepEqual(parsed.map(question => question.question), ['High impact?', 'Middle?', 'Extra?']);
+  assert.equal(parsed[0].quote, 'Current');
+  assert.throws(() => parseClarifyingQuestions('not json'), /invalid JSON/);
+  assert.throws(() => parseClarifyingQuestions('{"questions":{}}'), /invalid response/);
 });
 
 test('export contains the current reply and notes but not superseded versions', () => {

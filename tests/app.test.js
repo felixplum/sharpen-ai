@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyIntent } from '../public/app.js';
+import { classifyIntent, renderRequest, requestClarifyingQuestions, selectionSurroundingText } from '../public/app.js';
 import { DEFAULT_SETTINGS, INTENT_MODEL } from '../public/core.js';
 
 function upstream(content, status = 200) {
@@ -21,7 +21,7 @@ test('Nano classifies a change request phrased as a question as feedback', async
     return upstream('{"intent":"feedback"}');
   };
   try {
-    const intent = await classifyIntent(settings(), 'Could you shorten this?', { quote: 'A long passage' });
+    const intent = await classifyIntent(settings(), 'Could you shorten this?', { quote: 'A long passage', surroundingText: 'The complete paragraph' });
     assert.equal(intent, 'feedback');
     assert.equal(requests.length, 1);
     assert.equal(requests[0].model, INTENT_MODEL);
@@ -33,6 +33,7 @@ test('Nano classifies a change request phrased as a question as feedback', async
     const payload = JSON.parse(requests[0].messages[1].content);
     assert.equal(payload.message, 'Could you shorten this?');
     assert.equal(payload.selectedText, 'A long passage');
+    assert.equal(payload.surroundingText, 'The complete paragraph');
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -84,6 +85,50 @@ test('unknown Nano intents and classifier outages are surfaced without a second 
     await assert.rejects(classifyIntent(settings(), 'What does this mean?', {}), /unknown intent/);
     await assert.rejects(classifyIntent(settings(), 'What does this mean?', {}), /Nano unavailable/);
     assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('the initial user message renders safe Markdown instead of literal asterisks', () => {
+  const html = renderRequest({ request: { text: 'Show **bold text** and <img src=x onerror=alert(1)>' } });
+  assert.match(html, /<strong>bold text<\/strong>/);
+  assert.doesNotMatch(html, /\*\*bold text\*\*/);
+  assert.doesNotMatch(html, /<img/);
+  assert.match(html, /&lt;img/);
+});
+
+test('selection context includes the complete containing elements', () => {
+  const content = { nodeType: 1, parentElement: null, childNodes: [], children: [] };
+  const first = { nodeType: 1, parentElement: content, textContent: 'First complete paragraph', classList: { contains: () => false } };
+  const second = { nodeType: 1, parentElement: content, textContent: 'Second complete paragraph', classList: { contains: () => false } };
+  content.children = [first, second];
+  content.childNodes = [first, second];
+  const firstText = { nodeType: 3, parentElement: first };
+  const secondText = { nodeType: 3, parentElement: second };
+  assert.equal(selectionSurroundingText({ startContainer: firstText, startOffset: 2, endContainer: firstText, endOffset: 5 }, content), 'First complete paragraph');
+  assert.equal(selectionSurroundingText({ startContainer: firstText, startOffset: 0, endContainer: secondText, endOffset: 4 }, content), 'First complete paragraph\n\nSecond complete paragraph');
+  assert.equal(selectionSurroundingText({ startContainer: content, startOffset: 0, endContainer: content, endOffset: 2 }, content), 'First complete paragraph\n\nSecond complete paragraph');
+});
+
+test('proactive questions use the main model with a bounded structured request', async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = JSON.parse(options.body);
+    return upstream(JSON.stringify({ questions: [
+      { question: 'Lower impact?', quote: null, impact: 3 },
+      { question: 'Higher impact?', quote: 'Passage', impact: 9 }
+    ] }));
+  };
+  try {
+    const questions = await requestClarifyingQuestions(settings(), { request: 'Request', content: 'Reply', existingQuestions: [] });
+    assert.deepEqual(questions.map(question => question.question), ['Higher impact?', 'Lower impact?']);
+    assert.equal(request.model, DEFAULT_SETTINGS.model);
+    assert.equal(request.json, true);
+    assert.equal(request.maxTokens, 2000);
+    assert.match(request.messages[0].content, /0 to 3 questions/);
+    assert.equal(JSON.parse(request.messages[1].content).currentReply, 'Reply');
   } finally {
     globalThis.fetch = originalFetch;
   }

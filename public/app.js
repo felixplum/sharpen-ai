@@ -2,18 +2,24 @@ import {
   DEFAULT_SETTINGS,
   INTENT_MODEL,
   SCHEMA_VERSION,
+  addClarifyingQuestions,
   addQuestionToThread,
+  answerClarifyingQuestion,
   applyRevision,
   artifactVersions,
+  clarificationContext,
   createArtifact,
   createChat,
+  createClarifyingQuestionMessages,
   createIntentMessages,
   createQuestionMessages,
   createReplyMessages,
   createRevisionMessages,
   exportChatMarkdown,
   isValidChat,
+  parseClarifyingQuestions,
   parseIntent,
+  questionContext,
   removeThread
 } from './core.js';
 import { extractMessageContent, requestMistral } from './mistral.js';
@@ -58,7 +64,8 @@ export function sanitizeSettings(candidate) {
     timeoutMs: Math.round(numberOr(merged.timeoutMs, DEFAULT_SETTINGS.timeoutMs, 60000, 120000)),
     replyPrompt: typeof merged.replyPrompt === 'string' && merged.replyPrompt.trim() ? merged.replyPrompt : DEFAULT_SETTINGS.replyPrompt,
     revisePrompt: typeof merged.revisePrompt === 'string' && merged.revisePrompt.trim() ? merged.revisePrompt : DEFAULT_SETTINGS.revisePrompt,
-    questionPrompt: typeof merged.questionPrompt === 'string' && merged.questionPrompt.trim() ? merged.questionPrompt : DEFAULT_SETTINGS.questionPrompt
+    questionPrompt: typeof merged.questionPrompt === 'string' && merged.questionPrompt.trim() ? merged.questionPrompt : DEFAULT_SETTINGS.questionPrompt,
+    clarificationPrompt: typeof merged.clarificationPrompt === 'string' && merged.clarificationPrompt.trim() ? merged.clarificationPrompt : DEFAULT_SETTINGS.clarificationPrompt
   };
 }
 
@@ -130,7 +137,16 @@ function setBusy(value, kind = null) {
   document.querySelectorAll('.thread-form textarea, .thread-form button').forEach(field => { field.disabled = value; });
   const typing = byId('typing-indicator');
   typing.hidden = !value;
-  typing.textContent = kind === 'question' ? 'Answering…' : kind === 'revision' ? 'Revising…' : 'Thinking…';
+  typing.textContent = kind === 'question' ? 'Answering…' : kind === 'revision' ? 'Revising…' : kind === 'clarifications' ? 'Finding useful questions…' : 'Thinking…';
+}
+
+function resetComposerHeight() {
+  byId('composer-input').style.height = '44px';
+}
+
+function resizeComposer(input) {
+  input.style.height = '44px';
+  if (input.value) input.style.height = `${Math.min(Math.max(input.scrollHeight, 44), 120)}px`;
 }
 
 function render(scrollToEnd = false) {
@@ -138,6 +154,7 @@ function render(scrollToEnd = false) {
   byId('empty-state').hidden = Boolean(chat);
   byId('chat-view').hidden = !chat;
   byId('composer-input').placeholder = chat?.artifact ? 'Ask a question or suggest a change…' : 'Ask anything…';
+  if (!byId('composer-input').value) resetComposerHeight();
   if (chat) {
     byId('chat-title').textContent = chat.title;
     byId('message-list').innerHTML = `${renderRequest(chat)}${chat.artifact ? renderArtifact(chat) : renderWaiting(chat)}`;
@@ -151,8 +168,8 @@ function render(scrollToEnd = false) {
   if (scrollToEnd) requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }));
 }
 
-function renderRequest(chat) {
-  return `<article class="message user-message"><div class="user-bubble">${escapeHtml(chat.request.text)}</div></article>`;
+export function renderRequest(chat) {
+  return `<article class="message user-message"><div class="user-bubble">${renderMarkdown(chat.request.text)}</div></article>`;
 }
 
 function renderWaiting(chat) {
@@ -180,6 +197,24 @@ function normalizeText(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
+function containingBlock(content, node, offset = 0) {
+  if (node === content && node?.childNodes?.length) node = node.childNodes[Math.max(0, Math.min(offset, node.childNodes.length - 1))];
+  let element = node?.nodeType === 1 ? node : node?.parentElement;
+  while (element && element.parentElement !== content) element = element.parentElement;
+  return element?.parentElement === content ? element : null;
+}
+
+export function selectionSurroundingText(range, content) {
+  const blocks = [...content.children].filter(child => !child.classList?.contains('thread-attachment'));
+  const start = containingBlock(content, range.startContainer, range.startOffset);
+  const end = containingBlock(content, range.endContainer, Math.max(0, (range.endOffset || 0) - 1));
+  if (!start || !end) return '';
+  const startIndex = blocks.indexOf(start);
+  const endIndex = blocks.indexOf(end);
+  if (startIndex < 0 || endIndex < 0) return '';
+  return blocks.slice(startIndex, endIndex + 1).map(block => normalizeText(block.textContent)).filter(Boolean).join('\n\n');
+}
+
 function findThreadAnchor(content, quote) {
   const blocks = [...content.children].filter(child => !child.classList.contains('thread-attachment'));
   const full = normalizeText(quote);
@@ -205,7 +240,7 @@ function findThreadAnchor(content, quote) {
 }
 
 function renderThreadMessage(message) {
-  const applied = message.intent === 'feedback' && message.appliedVersion ? `<span class="thread-applied">Applied in version ${message.appliedVersion}</span>` : '';
+  const applied = message.intent === 'feedback' && message.appliedVersion ? `<span class="thread-applied">Applied in version ${message.appliedVersion}</span>` : message.intent === 'answer' ? '<span class="thread-applied">Saved for next revision</span>' : '';
   return `<div class="thread-message ${escapeHtml(message.role)}">
     <div class="thread-message-role">${message.role === 'user' ? 'You' : 'Sharpen'}${applied}</div>
     <div class="thread-message-text">${message.role === 'assistant' ? renderMarkdown(message.text) : escapeHtml(message.text)}</div>
@@ -213,21 +248,27 @@ function renderThreadMessage(message) {
 }
 
 function renderThreadCard(thread) {
+  const openQuestion = thread.status === 'open';
+  const clarification = thread.messages.some(message => message.intent === 'clarification');
+  const heading = openQuestion ? 'Question' : clarification ? 'Clarifying question' : 'Note';
   return `<section class="thread-card">
-    <div class="thread-card-heading"><span>Note</span><button class="icon-button" type="button" data-action="remove-thread" data-thread-id="${escapeHtml(thread.id)}" aria-label="Delete note">×</button></div>
+    <div class="thread-card-heading"><span>${heading}</span><button class="icon-button" type="button" data-action="remove-thread" data-thread-id="${escapeHtml(thread.id)}" aria-label="Delete note">×</button></div>
     ${thread.quote ? `<blockquote class="thread-quote">${escapeHtml(thread.quote)}</blockquote>` : ''}
     <div class="thread-messages">${thread.messages.map(renderThreadMessage).join('')}</div>
+    ${clarification && thread.status === 'answered' ? '<p class="field-hint">Your answer will be considered in the next revision.</p>' : ''}
     <form class="thread-form" data-thread-id="${escapeHtml(thread.id)}">
-      <textarea name="message" rows="1" aria-label="Follow-up" placeholder="Ask a follow-up or suggest a change…" required></textarea>
-      <button class="button outline" type="submit">Send</button>
+      <textarea name="message" rows="1" aria-label="${openQuestion ? 'Answer' : 'Follow-up'}" placeholder="${openQuestion ? 'Answer this question…' : 'Ask a follow-up or suggest a change…'}" required></textarea>
+      <button class="button outline" type="submit">${openQuestion ? 'Answer' : 'Send'}</button>
     </form>
   </section>`;
 }
 
 function renderThreadAttachment(thread) {
   const open = openThreads.has(thread.id);
+  const openQuestion = thread.status === 'open';
+  const label = openQuestion ? 'question' : 'note';
   return `<div class="thread-attachment" data-thread-id="${escapeHtml(thread.id)}">
-    <button class="thread-marker" type="button" data-action="toggle-thread" data-thread-id="${escapeHtml(thread.id)}" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} note">${NOTE_ICON}</button>
+    <button class="thread-marker ${openQuestion ? 'open-question' : ''}" type="button" data-action="toggle-thread" data-thread-id="${escapeHtml(thread.id)}" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} ${label}">${openQuestion ? '?' : NOTE_ICON}</button>
     ${open ? renderThreadCard(thread) : ''}
   </div>`;
 }
@@ -320,7 +361,8 @@ function showSelectionPopover() {
   const range = selection.getRangeAt(0);
   const node = range.commonAncestorContainer;
   const element = node.nodeType === 1 ? node : node.parentElement;
-  if (!element?.closest('.artifact-content')) {
+  const content = element?.closest('.artifact-content');
+  if (!content) {
     hideSelectionPopover();
     return;
   }
@@ -329,7 +371,7 @@ function showSelectionPopover() {
     hideSelectionPopover();
     return;
   }
-  pendingSelection = { quote };
+  pendingSelection = { quote, surroundingText: selectionSurroundingText(range, content) };
   byId('selection-quote').textContent = quote.length > 180 ? `${quote.slice(0, 177)}…` : quote;
   popover.hidden = false;
   const rect = range.getBoundingClientRect();
@@ -358,6 +400,44 @@ export async function classifyIntent(currentSettings, text, context = {}) {
   return parseIntent(extractMessageContent(data));
 }
 
+export async function requestClarifyingQuestions(currentSettings, context) {
+  const data = await requestMistral(currentSettings, createClarifyingQuestionMessages(currentSettings, context), {
+    json: true,
+    maxTokens: Math.min(currentSettings.maxTokens, 2000)
+  });
+  return parseClarifyingQuestions(extractMessageContent(data));
+}
+
+async function refreshClarifyingQuestions(chatId) {
+  const chat = state.chats.find(candidate => candidate.id === chatId);
+  if (!chat?.artifact || busy) return;
+  setBusy(true, 'clarifications');
+  render();
+  const before = new Set(chat.artifact.threads.map(thread => thread.id));
+  let revealThreadId = null;
+  try {
+    const questions = await requestClarifyingQuestions(settings, {
+      request: chat.request.text,
+      content: chat.artifact.content,
+      existingQuestions: questionContext(chat.artifact)
+    });
+    chat.artifact = addClarifyingQuestions(chat.artifact, questions);
+    const added = chat.artifact.threads.filter(thread => !before.has(thread.id));
+    if (added.length) {
+      openThreads.add(added[0].id);
+      revealThreadId = added[0].id;
+      chat.updatedAt = new Date().toISOString();
+      saveState();
+    }
+  } catch {
+    toast('Reply saved, but clarifying questions could not be generated.');
+  } finally {
+    setBusy(false);
+    render();
+    if (revealThreadId) requestAnimationFrame(() => document.querySelector(`.thread-attachment[data-thread-id="${revealThreadId}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+  }
+}
+
 async function generateInitialArtifact(chatId) {
   const chat = state.chats.find(candidate => candidate.id === chatId);
   if (!chat || busy) return;
@@ -379,6 +459,7 @@ async function generateInitialArtifact(chatId) {
     setBusy(false);
     render(created);
   }
+  if (created) await refreshClarifyingQuestions(chatId);
 }
 
 async function sendInitialMessage(text) {
@@ -391,31 +472,35 @@ async function sendInitialMessage(text) {
   await generateInitialArtifact(chat.id);
 }
 
-async function handleAnnotation(text, quote = '', threadId = null) {
+async function handleAnnotation(text, quote = '', threadId = null, surroundingText = '') {
   const chat = activeChat();
   if (!chat?.artifact || busy) return false;
   const thread = threadId ? chat.artifact.threads.find(candidate => candidate.id === threadId) : null;
   if (threadId && !thread) return false;
+  const contextText = surroundingText || thread?.surroundingText || '';
   setBusy(true, 'intent');
   errorState = null;
   clearNotice();
   render();
   let succeeded = false;
+  let revised = false;
   let revealThreadId = null;
   let revealArtifact = false;
   try {
-    const intent = await classifyIntent(settings, text, { quote, messages: thread?.messages });
+    const intent = await classifyIntent(settings, text, { quote, surroundingText: contextText, messages: thread?.messages });
     if (intent === 'question') {
       setBusy(true, 'question');
       const data = await requestMistral(settings, createQuestionMessages(settings, {
         request: chat.request.text,
         content: chat.artifact.content,
         quote,
+        surroundingText: contextText,
         text,
-        messages: thread?.messages
+        messages: thread?.messages,
+        clarifications: clarificationContext(chat.artifact)
       }));
       const answer = extractMessageContent(data);
-      chat.artifact = addQuestionToThread(chat.artifact, { threadId, quote, question: text, answer });
+      chat.artifact = addQuestionToThread(chat.artifact, { threadId, quote, surroundingText: contextText, question: text, answer });
       const savedThreadId = threadId || chat.artifact.threads.at(-1).id;
       openThreads.add(savedThreadId);
       revealThreadId = savedThreadId;
@@ -425,11 +510,14 @@ async function handleAnnotation(text, quote = '', threadId = null) {
         request: chat.request.text,
         content: chat.artifact.content,
         quote,
+        surroundingText: contextText,
         text,
-        messages: thread?.messages
+        messages: thread?.messages,
+        clarifications: clarificationContext(chat.artifact)
       }));
       const content = extractMessageContent(data);
-      chat.artifact = applyRevision(chat.artifact, content, { threadId, quote, text });
+      chat.artifact = applyRevision(chat.artifact, content, { threadId, quote, surroundingText: contextText, text });
+      revised = true;
       revealArtifact = !quote && !threadId;
     }
     chat.updatedAt = new Date().toISOString();
@@ -440,6 +528,7 @@ async function handleAnnotation(text, quote = '', threadId = null) {
       window.getSelection()?.removeAllRanges();
     } else {
       byId('composer-input').value = '';
+      resetComposerHeight();
     }
   } catch (error) {
     errorState = { chatId: chat.id, message: error instanceof Error ? error.message : 'I couldn’t process that message. Please try again.' };
@@ -453,7 +542,21 @@ async function handleAnnotation(text, quote = '', threadId = null) {
       requestAnimationFrame(() => document.querySelector('.artifact-content')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
     }
   }
+  if (succeeded && revised) await refreshClarifyingQuestions(chat.id);
   return succeeded;
+}
+
+function saveClarificationAnswer(chat, thread, text) {
+  try {
+    chat.artifact = answerClarifyingQuestion(chat.artifact, thread.id, text);
+    chat.updatedAt = new Date().toISOString();
+    openThreads.add(thread.id);
+    saveState();
+    render();
+    toast('Answer saved for the next revision.');
+  } catch (error) {
+    toast(error instanceof Error ? error.message : 'Your answer could not be saved.');
+  }
 }
 
 function handleComposerSubmit(event) {
@@ -465,6 +568,7 @@ function handleComposerSubmit(event) {
   const chat = activeChat();
   if (!chat) {
     input.value = '';
+    resetComposerHeight();
     sendInitialMessage(text);
     return;
   }
@@ -481,7 +585,7 @@ function handleSelectionSubmit(event) {
   const input = byId('selection-input');
   const text = input.value.trim();
   if (!text) return;
-  handleAnnotation(text, pendingSelection.quote);
+  handleAnnotation(text, pendingSelection.quote, null, pendingSelection.surroundingText);
 }
 
 function fillSettingsForm(candidate = settings) {
@@ -491,6 +595,7 @@ function fillSettingsForm(candidate = settings) {
   byId('settings-reply-prompt').value = candidate.replyPrompt;
   byId('settings-revise-prompt').value = candidate.revisePrompt;
   byId('settings-question-prompt').value = candidate.questionPrompt;
+  byId('settings-clarification-prompt').value = candidate.clarificationPrompt;
 }
 
 function handleDocumentClick(event) {
@@ -595,10 +700,7 @@ function init() {
   byId('selection-form').addEventListener('pointerdown', () => { selectionPointerAt = Date.now(); });
   byId('selection-form').addEventListener('submit', handleSelectionSubmit);
   byId('history-dialog').addEventListener('close', () => { historyView = null; });
-  byId('composer-input').addEventListener('input', event => {
-    event.target.style.height = 'auto';
-    event.target.style.height = `${Math.min(event.target.scrollHeight, 160)}px`;
-  });
+  byId('composer-input').addEventListener('input', event => resizeComposer(event.target));
   byId('settings-form').addEventListener('submit', event => {
     event.preventDefault();
     settings = sanitizeSettings({
@@ -608,7 +710,8 @@ function init() {
       maxTokens: Number(byId('settings-max-tokens').value),
       replyPrompt: byId('settings-reply-prompt').value,
       revisePrompt: byId('settings-revise-prompt').value,
-      questionPrompt: byId('settings-question-prompt').value
+      questionPrompt: byId('settings-question-prompt').value,
+      clarificationPrompt: byId('settings-clarification-prompt').value
     });
     saveSettings();
     byId('settings-dialog').close();
@@ -623,7 +726,9 @@ function init() {
     const thread = chat?.artifact?.threads.find(candidate => candidate.id === form.dataset.threadId);
     if (!thread) return;
     const text = new FormData(form).get('message')?.trim();
-    if (text) handleAnnotation(text, thread.quote, thread.id);
+    if (!text) return;
+    if (thread.status === 'open') saveClarificationAnswer(chat, thread, text);
+    else handleAnnotation(text, thread.quote, thread.id, thread.surroundingText || '');
   });
   render();
 }

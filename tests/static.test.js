@@ -26,12 +26,13 @@ test('the app is a single local entry point with no remote assets', () => {
 });
 
 test('editable instructions use plain language and avoid response schemas', () => {
-  const prompts = `${DEFAULT_SETTINGS.replyPrompt}\n${DEFAULT_SETTINGS.revisePrompt}\n${DEFAULT_SETTINGS.questionPrompt}`;
+  const prompts = `${DEFAULT_SETTINGS.replyPrompt}\n${DEFAULT_SETTINGS.revisePrompt}\n${DEFAULT_SETTINGS.questionPrompt}\n${DEFAULT_SETTINGS.clarificationPrompt}`;
   assert.doesNotMatch(prompts, /JSON|schema|dependenc|artifact|blocks?|confidence|status|endpoint|provenance/i);
   assert.match(DEFAULT_SETTINGS.revisePrompt, /Stay as close as possible/);
   assert.match(html, /These are starting points, not guarantees/);
   assert.match(html, /Instructions for replies/);
   assert.match(html, /Instructions for revisions/);
+  assert.match(html, /Instructions for clarifying questions/);
 });
 
 test('saved settings from the broken default receive enough room and time', () => {
@@ -99,4 +100,29 @@ test('intent comes from Nano structured output rather than composer heuristics',
   assert.match(core, /export function createIntentMessages/);
   assert.match(core, /export function parseIntent/);
   assert.doesNotMatch(app, /classifyComposer|classifyNote|\?\s*\\s\*\$\//);
+});
+
+test('the composer has a compact empty height and resets after sending', () => {
+  assert.match(styles, /\.composer textarea\s*\{[^}]*height:\s*44px/s);
+  assert.match(styles, /\.composer textarea\s*\{[^}]*max-height:\s*120px/s);
+  assert.match(app, /function resetComposerHeight/);
+  assert.match(app, /if \(!byId\('composer-input'\)\.value\) resetComposerHeight\(\)/);
+  assert.doesNotMatch(app, /scrollHeight, 160/);
+});
+
+test('selection sends the surrounding element as explicit context', () => {
+  assert.match(app, /export function selectionSurroundingText/);
+  assert.match(app, /pendingSelection = \{ quote, surroundingText:/);
+  assert.match(core, /surroundingText: cleanText\(context\.surroundingText\)/);
+});
+
+test('proactive clarifying questions return as open toggleable threads', () => {
+  assert.match(app, /requestClarifyingQuestions/);
+  assert.match(app, /refreshClarifyingQuestions/);
+  assert.match(app, /addClarifyingQuestions/);
+  assert.match(app, /answerClarifyingQuestion/);
+  assert.match(app, /open-question/);
+  assert.match(core, /export function createClarifyingQuestionMessages/);
+  assert.match(core, /export function parseClarifyingQuestions/);
+  assert.match(styles, /\.thread-marker\.open-question/);
 });
