@@ -85,7 +85,7 @@ test('proxy surfaces upstream failure without exposing credentials', async () =>
     assert.equal(response.status, 404);
     const body = await response.json();
     assert.match(body.error, /Model unavailable/);
-    assert.match(body.error, /disable it in Settings/);
+    assert.match(body.error, /may not support JSON mode/);
     assert.equal(JSON.stringify(body).includes('unit-test-key'), false);
   } finally {
     globalThis.fetch = originalFetch;

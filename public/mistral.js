@@ -1,6 +1,7 @@
 export async function requestMistral(settings, messages, options = {}) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), settings.timeoutMs);
+  const timeoutMs = options.timeoutMs ?? settings.timeoutMs;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   const externalSignal = options.signal;
   const abort = () => controller.abort();
   externalSignal?.addEventListener('abort', abort, { once: true });
@@ -9,10 +10,10 @@ export async function requestMistral(settings, messages, options = {}) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: settings.model,
-        temperature: settings.temperature,
-        maxTokens: settings.maxTokens,
-        json: settings.jsonMode,
+        model: options.model ?? settings.model,
+        temperature: options.temperature ?? settings.temperature,
+        maxTokens: options.maxTokens ?? settings.maxTokens,
+        json: options.json ?? false,
         messages
       }),
       signal: controller.signal
@@ -21,7 +22,7 @@ export async function requestMistral(settings, messages, options = {}) {
     if (!response.ok) throw new Error(data.error || `Mistral request failed with HTTP ${response.status}.`);
     return data;
   } catch (error) {
-    if (error.name === 'AbortError') throw new Error(`Mistral request timed out after ${Math.round(settings.timeoutMs / 1000)} seconds.`);
+    if (error.name === 'AbortError') throw new Error(`Mistral request timed out after ${Math.round(timeoutMs / 1000)} seconds.`);
     throw error;
   } finally {
     clearTimeout(timeout);
@@ -50,6 +51,6 @@ export function parseJsonContent(content) {
   try {
     return JSON.parse(cleaned);
   } catch {
-    throw new Error('Mistral returned invalid JSON. Check the model, JSON-mode setting, and prompts.');
+    throw new Error('Mistral returned invalid JSON. Check the model and prompts.');
   }
 }

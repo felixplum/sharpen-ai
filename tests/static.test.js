@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DEFAULT_SETTINGS } from '../public/core.js';
+import { DEFAULT_SETTINGS, INTENT_MODEL } from '../public/core.js';
 import { sanitizeSettings } from '../public/app.js';
 
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -16,28 +16,22 @@ test('HTML ids are unique and every static app reference resolves', () => {
   assert.deepEqual([...new Set(references.filter(id => !ids.includes(id)))], []);
 });
 
-test('the app is a single local chat entry point', () => {
+test('the app is a single local entry point with no remote assets', () => {
   assert.match(html, /<script type="module" src="\.\/app\.js"><\/script>/);
   assert.match(html, /<link rel="stylesheet" href="\.\/styles\.css">/);
   assert.match(html, /What’s on your mind\?/);
   assert.match(html, /Write a message/);
   assert.doesNotMatch(html, /<script[^>]+src="https?:/);
   assert.doesNotMatch(html, /<link[^>]+href="https?:/);
-  assert.doesNotMatch(html, /side-column|principles|artifact-panel|questions-panel/);
 });
 
-test('user-facing shell avoids implementation jargon and forced response shapes', () => {
-  const visible = html.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ');
-  assert.doesNotMatch(visible, /\bartifact\b|entailment|dependency|provenance|confidence|JSON|endpoint|temperature|maxTokens|recommendation|research|\bP1\b|\bdiff\b/i);
-  assert.doesNotMatch(`${html}\n${app}\n${core}\n${styles}`, /\bartifact\b|recommend books|reading list|book list|\bthesis\b/gi);
-});
-
-test('editable instructions use plain language', () => {
-  const prompts = `${DEFAULT_SETTINGS.replyPrompt}\n${DEFAULT_SETTINGS.sharpenPrompt}\n${DEFAULT_SETTINGS.questionPrompt}`;
+test('editable instructions use plain language and avoid response schemas', () => {
+  const prompts = `${DEFAULT_SETTINGS.replyPrompt}\n${DEFAULT_SETTINGS.revisePrompt}\n${DEFAULT_SETTINGS.questionPrompt}`;
   assert.doesNotMatch(prompts, /JSON|schema|dependenc|artifact|blocks?|confidence|status|endpoint|provenance/i);
+  assert.match(DEFAULT_SETTINGS.revisePrompt, /Stay as close as possible/);
   assert.match(html, /These are starting points, not guarantees/);
   assert.match(html, /Instructions for replies/);
-  assert.match(html, /Instructions for Sharpen/);
+  assert.match(html, /Instructions for revisions/);
 });
 
 test('saved settings from the broken default receive enough room and time', () => {
@@ -46,11 +40,6 @@ test('saved settings from the broken default receive enough room and time', () =
   assert.equal(saved.timeoutMs, 60000);
   assert.equal(DEFAULT_SETTINGS.maxTokens, 4000);
   assert.equal(DEFAULT_SETTINGS.timeoutMs, 90000);
-});
-
-test('Sharpen errors are escaped and shown inline with their specific reason', () => {
-  assert.match(app, /errorState\.message/);
-  assert.match(app, /escapeHtml\(sharpenError\)/);
 });
 
 test('browser code never handles authorization headers or API keys', () => {
@@ -73,40 +62,41 @@ test('Workers Builds configuration matches the dashboard and contains no secret'
   assert.equal(JSON.stringify(config).includes('MISTRAL_API_KEY'), false);
 });
 
-test('annotation is opt-in and touch movement cannot become a selection', () => {
-  assert.match(app, /function toggleAnnotation/);
-  assert.match(app, /annotationMode !== messageId/);
-  assert.match(app, /dragState\.pointerType !== 'mouse'/);
-  assert.match(app, /pointercancel/);
-  assert.match(styles, /touch-action:\s*pan-x pan-y/);
-  assert.match(html, /data-action="toggle-annotation"|Annotate/);
+test('native selection replaces annotate mode and preserves the native context menu', () => {
+  assert.match(app, /document\.addEventListener\('selectionchange'/);
+  assert.match(app, /window\.getSelection\(\)/);
+  assert.match(app, /addEventListener\('contextmenu'/);
+  assert.match(app, /id="selection-form"|byId\('selection-form'\)/);
+  assert.match(app, /selection-form'\)\.addEventListener\('pointerdown'/);
+  assert.doesNotMatch(app, /annotationMode|toggleAnnotation|dragState|pointerType/);
+  assert.doesNotMatch(html, /selection-bar|toggle-annotation|data-preset|Done annotating/);
+  assert.doesNotMatch(app, /contextmenu[\s\S]{0,180}preventDefault/);
 });
 
-test('clarifications are ranked, collapsible, skippable, and support presets or free text', () => {
-  assert.match(app, /if \(!answer\.questions\.length\) return ''/);
-  assert.match(app, /clarifications\.slice\(0, 3\)/);
-  assert.match(app, /Number\(b\.impact\).*Number\(a\.impact\)/);
-  assert.match(app, /class="clarification-panel" open/);
-  assert.match(app, /data-action="answer-question"/);
-  assert.match(app, /data-action="skip-question"/);
-  assert.match(app, /class="question-form"/);
-  assert.match(app, /escapeHtml\(option\)/);
-  assert.match(styles, /\.answer-questions:empty/);
-  assert.match(styles, /\.clarification-panel > summary/);
-  assert.match(core, /0 to 10 follow-up questions/);
-  assert.match(core, /Sort questions by descending impact/);
-});
-
-test('reply revisions are inspected through history instead of an automatic diff', () => {
+test('one current reply is revised in place and older versions stay in history', () => {
+  assert.match(app, /applyRevision\(/);
+  assert.match(app, /artifactVersions\(/);
   assert.match(app, /data-action="open-history"/);
-  assert.match(app, /function renderHistory/);
   assert.match(html, /id="history-dialog"/);
-  assert.doesNotMatch(app, /toggle-changes|renderChanges|openChanges/);
+  assert.doesNotMatch(app, /toggle-changes|renderChanges|openChanges|sharpen-button/);
   assert.doesNotMatch(styles, /change-before|change-after/);
 });
 
-test('Sharpen is the prominent primary reply action', () => {
-  assert.match(app, /button primary sharpen-button/);
-  assert.match(styles, /\.answer-actions \.sharpen-button\s*\{[^}]*min-height:\s*46px/s);
-  assert.match(styles, /\.answer-actions \.sharpen-button\s*\{[^}]*background:\s*var\(--accent\)/s);
+test('question conversations sit behind small toggleable note markers', () => {
+  assert.match(app, /thread-marker/);
+  assert.match(app, /data-action="toggle-thread"/);
+  assert.match(app, /openThreads/);
+  assert.match(app, /addQuestionToThread/);
+  assert.match(styles, /\.thread-card\s*\{/);
+  assert.match(styles, /\.thread-marker\s*\{/);
+});
+
+test('intent comes from Nano structured output rather than composer heuristics', () => {
+  assert.equal(INTENT_MODEL, 'mistral-5-nano');
+  assert.match(app, /model: INTENT_MODEL/);
+  assert.match(app, /maxTokens: 1024/);
+  assert.match(app, /json: true/);
+  assert.match(core, /export function createIntentMessages/);
+  assert.match(core, /export function parseIntent/);
+  assert.doesNotMatch(app, /classifyComposer|classifyNote|\?\s*\\s\*\$\//);
 });

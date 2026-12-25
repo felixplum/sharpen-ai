@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A simple chat for natural Markdown replies, with opt-in annotations and a prominent Sharpen action.">
+  <meta name="description" content="A single living reply with natural text selection, toggleable notes, and feedback-driven revisions.">
   <meta name="color-scheme" content="dark light">
   <title>Sharpen</title>
   <link rel="stylesheet" href="./styles.css">
@@ -34,7 +34,7 @@
 
     <section id="empty-state" class="empty-state">
       <h1>What’s on your mind?</h1>
-      <p>Ask anything. Choose Annotate on a reply when you want to comment on a sentence or a whole element.</p>
+      <p>Ask anything. Then select text in the reply to ask about it or suggest a change.</p>
     </section>
 
     <section id="chat-view" class="chat-view" aria-labelledby="chat-title" hidden>
@@ -46,30 +46,27 @@
     </section>
 
     <section class="composer-area" aria-label="Write a message">
-      <div id="selection-bar" class="selection-bar" role="region" aria-label="Annotation choices" hidden>
-        <div class="selection-summary">
-          <span class="selection-kicker">Annotating</span>
-          <span id="selection-count" aria-live="polite">1 selected</span>
-        </div>
-        <div class="selection-actions">
-          <button class="button outline" type="button" data-action="quick-note" data-preset="keep">Keep</button>
-          <button class="button outline" type="button" data-action="quick-note" data-preset="remove">Remove</button>
-          <button class="button outline" type="button" data-action="quick-note" data-preset="edit">Edit</button>
-          <button class="button outline" type="button" data-action="quick-note" data-preset="ask">Ask</button>
-          <button class="icon-button" type="button" data-action="clear-selection" aria-label="Clear selection">×</button>
-        </div>
-      </div>
-      <div id="composer-context" class="composer-context" hidden></div>
       <form id="composer-form" class="composer">
         <label class="sr-only" for="composer-input">Message</label>
-        <textarea id="composer-input" rows="1" placeholder="Write a message…" required></textarea>
+        <textarea id="composer-input" rows="1" placeholder="Ask anything…" required></textarea>
         <button id="composer-submit" class="send-button" type="submit" aria-label="Send message">
           <span aria-hidden="true">↑</span>
         </button>
       </form>
-      <p class="composer-hint">Write normally, or choose Annotate on a reply to add a note.</p>
+      <p class="composer-hint">Select text to comment on it. Questions stay in a small note; feedback revises the reply.</p>
     </section>
   </main>
+
+  <form id="selection-form" class="selection-popover" hidden>
+    <div id="selection-quote" class="selection-quote"></div>
+    <div class="selection-input-row">
+      <label class="sr-only" for="selection-input">Comment on the selected text</label>
+      <textarea id="selection-input" rows="1" placeholder="Ask or suggest a change…" required></textarea>
+      <button id="selection-submit" class="send-button" type="submit" aria-label="Send comment">
+        <span aria-hidden="true">↑</span>
+      </button>
+    </div>
+  </form>
 
   <dialog id="history-dialog" class="dialog history-dialog" aria-labelledby="history-title">
     <div class="dialog-heading">
@@ -91,7 +88,7 @@
       <p class="settings-intro">These are starting points, not guarantees. The right choices depend on your model and account.</p>
       <label>Model name
         <input id="settings-model" type="text" required maxlength="120" autocomplete="off">
-        <span class="field-hint">Used in Mistral’s examples. Confirm that it is available to you.</span>
+        <span class="field-hint">Used for replies, revisions, and answers. Intent classification uses Mistral 5 Nano separately.</span>
       </label>
       <div class="settings-row">
         <label>Creativity
@@ -115,11 +112,11 @@
         <textarea id="settings-reply-prompt" rows="4" required></textarea>
         <span class="field-hint">A starting point. You may need to adjust it for your model.</span>
       </label>
-      <label>Instructions for Sharpen
-        <textarea id="settings-sharpen-prompt" rows="4" required></textarea>
+      <label>Instructions for revisions
+        <textarea id="settings-revise-prompt" rows="4" required></textarea>
         <span class="field-hint">A starting point. You may need to adjust it for your model.</span>
       </label>
-      <label>Instructions for selected-text answers
+      <label>Instructions for question answers
         <textarea id="settings-question-prompt" rows="4" required></textarea>
         <span class="field-hint">A starting point. You may need to adjust it for your model.</span>
       </label>
