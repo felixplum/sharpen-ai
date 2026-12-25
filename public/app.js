@@ -86,8 +86,9 @@ let errorState = null;
 let historyView = null;
 let openThreads = new Set();
 let pendingSelection = null;
-let selectionTimer = null;
-let selectionPointerAt = 0;
+let dragSelection = null;
+let suppressSelectionClick = false;
+let selectionClickTimer = null;
 let toastTimer = null;
 
 const byId = id => document.getElementById(id);
@@ -197,22 +198,37 @@ function normalizeText(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
-function containingBlock(content, node, offset = 0) {
-  if (node === content && node?.childNodes?.length) node = node.childNodes[Math.max(0, Math.min(offset, node.childNodes.length - 1))];
-  let element = node?.nodeType === 1 ? node : node?.parentElement;
-  while (element && element.parentElement !== content) element = element.parentElement;
-  return element?.parentElement === content ? element : null;
+function topLevelBlock(content, unit) {
+  let block = unit;
+  while (block?.parentElement && block.parentElement !== content) block = block.parentElement;
+  return block?.parentElement === content ? block : null;
 }
 
-export function selectionSurroundingText(range, content) {
-  const blocks = [...content.children].filter(child => !child.classList?.contains('thread-attachment'));
-  const start = containingBlock(content, range.startContainer, range.startOffset);
-  const end = containingBlock(content, range.endContainer, Math.max(0, (range.endOffset || 0) - 1));
-  if (!start || !end) return '';
-  const startIndex = blocks.indexOf(start);
-  const endIndex = blocks.indexOf(end);
-  if (startIndex < 0 || endIndex < 0) return '';
-  return blocks.slice(startIndex, endIndex + 1).map(block => normalizeText(block.textContent)).filter(Boolean).join('\n\n');
+function orderedSelectionUnits(content, units) {
+  const selected = new Set(units);
+  const ordered = [...content.querySelectorAll('[data-selection-unit]')].filter(unit => selected.has(unit));
+  return ordered.filter((unit, index) => !ordered.some((other, otherIndex) => otherIndex < index && other !== unit && other.contains(unit)));
+}
+
+export function selectionContextForUnits(content, units) {
+  const ordered = orderedSelectionUnits(content, units);
+  const blocks = [];
+  for (const unit of ordered) {
+    const block = topLevelBlock(content, unit);
+    if (block && !blocks.includes(block)) blocks.push(block);
+  }
+  return {
+    quote: ordered.map(unit => normalizeText(unit.textContent)).filter(Boolean).join('\n\n'),
+    surroundingText: blocks.map(block => normalizeText(block.textContent)).filter(Boolean).join('\n\n'),
+    anchor: ordered.at(-1) || null,
+    units: ordered
+  };
+}
+
+export function shouldStartElementDrag(pointerType, deltaX, deltaY) {
+  if (Math.hypot(deltaX, deltaY) < 10) return false;
+  if (pointerType === 'mouse') return true;
+  return Math.abs(deltaX) > Math.abs(deltaY) * 1.2;
 }
 
 function findThreadAnchor(content, quote) {
@@ -364,39 +380,21 @@ function moveHistory(offset) {
   renderHistory();
 }
 
+function clearSelectionHighlights() {
+  document.querySelectorAll('.selection-drag-active, .selection-active').forEach(element => element.classList.remove('selection-drag-active', 'selection-active'));
+}
+
 function hideSelectionPopover() {
   pendingSelection = null;
   const popover = byId('selection-form');
   popover.hidden = true;
   byId('selection-input').value = '';
   byId('selection-quote').textContent = '';
+  clearSelectionHighlights();
 }
 
-function showSelectionPopover() {
+function positionSelectionPopover(rect) {
   const popover = byId('selection-form');
-  if (busy || popover.contains(document.activeElement) || Date.now() - selectionPointerAt < 500) return;
-  const selection = window.getSelection();
-  if (!selection || selection.isCollapsed || !selection.rangeCount) {
-    hideSelectionPopover();
-    return;
-  }
-  const range = selection.getRangeAt(0);
-  const node = range.commonAncestorContainer;
-  const element = node.nodeType === 1 ? node : node.parentElement;
-  const content = element?.closest('.artifact-content');
-  if (!content) {
-    hideSelectionPopover();
-    return;
-  }
-  const quote = selection.toString().trim();
-  if (!quote) {
-    hideSelectionPopover();
-    return;
-  }
-  pendingSelection = { quote, surroundingText: selectionSurroundingText(range, content) };
-  byId('selection-quote').textContent = quote.length > 180 ? `${quote.slice(0, 177)}…` : quote;
-  popover.hidden = false;
-  const rect = range.getBoundingClientRect();
   const width = popover.offsetWidth;
   const height = popover.offsetHeight;
   const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8));
@@ -406,9 +404,98 @@ function showSelectionPopover() {
   popover.style.top = `${top}px`;
 }
 
-function handleSelectionChange() {
-  clearTimeout(selectionTimer);
-  selectionTimer = setTimeout(showSelectionPopover, 160);
+function repositionSelectionPopover() {
+  if (!pendingSelection?.anchor?.isConnected) return;
+  const popover = byId('selection-form');
+  if (popover.contains(document.activeElement)) return;
+  positionSelectionPopover(pendingSelection.anchor.getBoundingClientRect());
+}
+
+function openSelectionPopover(selection) {
+  if (!selection.quote || !selection.anchor) return;
+  pendingSelection = selection;
+  clearSelectionHighlights();
+  for (const unit of selection.units) unit.classList.add('selection-active');
+  byId('selection-quote').textContent = selection.quote.length > 180 ? `${selection.quote.slice(0, 177)}…` : selection.quote;
+  const popover = byId('selection-form');
+  popover.hidden = false;
+  positionSelectionPopover(selection.anchor.getBoundingClientRect());
+}
+
+function selectionUnit(target) {
+  const element = target?.nodeType === 1 ? target : target?.parentElement;
+  const unit = element?.closest('[data-selection-unit]');
+  return unit?.closest('.thread-attachment') ? null : unit || null;
+}
+
+function clearDragHighlight(content) {
+  content.querySelectorAll('.selection-drag-active').forEach(element => element.classList.remove('selection-drag-active'));
+}
+
+function addDragUnit(drag, unit) {
+  if (!unit || !drag.content.contains(unit)) return;
+  for (const existing of [...drag.units]) {
+    if (existing === unit || existing.contains(unit)) return;
+    if (unit.contains(existing)) drag.units.delete(existing);
+  }
+  drag.units.add(unit);
+}
+
+function updateDragHighlight(drag) {
+  clearDragHighlight(drag.content);
+  for (const unit of drag.units) unit.classList.add('selection-drag-active');
+}
+
+function handleSelectionPointerDown(event) {
+  if (busy || event.button !== 0 || event.isPrimary === false) return;
+  if (event.target.closest?.('#selection-form, button, a, input, textarea, select, .thread-attachment')) return;
+  const content = event.target.closest?.('.artifact-content');
+  const unit = selectionUnit(event.target);
+  if (!content || !unit || !content.contains(unit)) return;
+  dragSelection = {
+    pointerId: event.pointerId,
+    pointerType: event.pointerType || 'mouse',
+    startX: event.clientX,
+    startY: event.clientY,
+    content,
+    units: new Set([unit]),
+    active: false
+  };
+}
+
+function handleSelectionPointerMove(event) {
+  if (!dragSelection || event.pointerId !== dragSelection.pointerId) return;
+  const deltaX = event.clientX - dragSelection.startX;
+  const deltaY = event.clientY - dragSelection.startY;
+  if (!dragSelection.active) {
+    if (!shouldStartElementDrag(dragSelection.pointerType, deltaX, deltaY)) return;
+    dragSelection.active = true;
+    dragSelection.content.classList.add('drag-selecting');
+    window.getSelection()?.removeAllRanges();
+  }
+  if (event.cancelable) event.preventDefault();
+  addDragUnit(dragSelection, selectionUnit(document.elementFromPoint(event.clientX, event.clientY)));
+  updateDragHighlight(dragSelection);
+}
+
+function finishSelectionDrag(event, cancelled) {
+  if (!dragSelection || event.pointerId !== dragSelection.pointerId) return;
+  const drag = dragSelection;
+  dragSelection = null;
+  drag.content.classList.remove('drag-selecting');
+  clearDragHighlight(drag.content);
+  if (cancelled || !drag.active) return;
+  if (event.cancelable) event.preventDefault();
+  const context = selectionContextForUnits(drag.content, [...drag.units]);
+  if (!context.quote || !context.anchor) return;
+  openSelectionPopover(context);
+  suppressSelectionClick = true;
+  clearTimeout(selectionClickTimer);
+  selectionClickTimer = setTimeout(() => { suppressSelectionClick = false; }, 350);
+}
+
+function handleSelectionOutsidePointerDown(event) {
+  if (pendingSelection && !event.target.closest?.('#selection-form')) hideSelectionPopover();
 }
 
 export async function classifyIntent(currentSettings, text, context = {}) {
@@ -621,6 +708,13 @@ function fillSettingsForm(candidate = settings) {
 }
 
 function handleDocumentClick(event) {
+  if (suppressSelectionClick && !event.target.closest('#selection-form')) {
+    event.preventDefault();
+    event.stopPropagation();
+    suppressSelectionClick = false;
+    clearTimeout(selectionClickTimer);
+    return;
+  }
   const actionElement = event.target.closest('[data-action]');
   if (actionElement) {
     const action = actionElement.dataset.action;
@@ -694,7 +788,6 @@ function handleDocumentClick(event) {
     }
     return;
   }
-  if (!event.target.closest('.artifact-content') && !event.target.closest('#selection-form')) hideSelectionPopover();
 }
 
 function handleKeyDown(event) {
@@ -712,14 +805,18 @@ function handleKeyDown(event) {
 
 function init() {
   document.addEventListener('click', handleDocumentClick);
-  document.addEventListener('selectionchange', handleSelectionChange);
+  document.addEventListener('pointerdown', handleSelectionOutsidePointerDown, true);
+  document.addEventListener('pointerdown', handleSelectionPointerDown);
+  document.addEventListener('pointermove', handleSelectionPointerMove, { passive: false });
+  document.addEventListener('pointerup', event => finishSelectionDrag(event, false));
+  document.addEventListener('pointercancel', event => finishSelectionDrag(event, true));
   document.addEventListener('contextmenu', event => {
     if (event.target.closest('.artifact-content')) hideSelectionPopover();
   });
   document.addEventListener('keydown', handleKeyDown);
-  window.addEventListener('scroll', hideSelectionPopover, { passive: true });
+  window.addEventListener('scroll', repositionSelectionPopover, { passive: true });
+  window.addEventListener('resize', repositionSelectionPopover);
   byId('composer-form').addEventListener('submit', handleComposerSubmit);
-  byId('selection-form').addEventListener('pointerdown', () => { selectionPointerAt = Date.now(); });
   byId('selection-form').addEventListener('submit', handleSelectionSubmit);
   byId('history-dialog').addEventListener('close', () => { historyView = null; });
   byId('composer-input').addEventListener('input', event => resizeComposer(event.target));

@@ -389,6 +389,24 @@ p {
   overflow-wrap: anywhere;
 }
 
+.artifact-content {
+  touch-action: pan-y pinch-zoom;
+}
+
+.artifact-content.drag-selecting {
+  cursor: crosshair;
+  user-select: none;
+}
+
+[data-selection-unit].selection-drag-active,
+[data-selection-unit].selection-active {
+  border-radius: 4px;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
 .artifact-content > :first-child,
 .history-preview > :first-child,
 .thread-message-text > :first-child {

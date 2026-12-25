@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyIntent, renderRequest, requestClarifyingQuestions, selectionSurroundingText, splitOpenQuestions } from '../public/app.js';
+import { classifyIntent, renderRequest, requestClarifyingQuestions, selectionContextForUnits, shouldStartElementDrag, splitOpenQuestions } from '../public/app.js';
 import { DEFAULT_SETTINGS, INTENT_MODEL } from '../public/core.js';
 
 function upstream(content, status = 200) {
@@ -98,17 +98,50 @@ test('the initial user message renders safe Markdown instead of literal asterisk
   assert.match(html, /&lt;img/);
 });
 
-test('selection context includes the complete containing elements', () => {
-  const content = { nodeType: 1, parentElement: null, childNodes: [], children: [] };
-  const first = { nodeType: 1, parentElement: content, textContent: 'First complete paragraph', classList: { contains: () => false } };
-  const second = { nodeType: 1, parentElement: content, textContent: 'Second complete paragraph', classList: { contains: () => false } };
-  content.children = [first, second];
-  content.childNodes = [first, second];
-  const firstText = { nodeType: 3, parentElement: first };
-  const secondText = { nodeType: 3, parentElement: second };
-  assert.equal(selectionSurroundingText({ startContainer: firstText, startOffset: 2, endContainer: firstText, endOffset: 5 }, content), 'First complete paragraph');
-  assert.equal(selectionSurroundingText({ startContainer: firstText, startOffset: 0, endContainer: secondText, endOffset: 4 }, content), 'First complete paragraph\n\nSecond complete paragraph');
-  assert.equal(selectionSurroundingText({ startContainer: content, startOffset: 0, endContainer: content, endOffset: 2 }, content), 'First complete paragraph\n\nSecond complete paragraph');
+test('element selection includes the exact units and complete surrounding elements', () => {
+  const element = (text, parentElement = null) => {
+    const value = {
+      nodeType: 1,
+      textContent: text,
+      parentElement,
+      classList: { contains: () => false },
+      contains(other) {
+        let current = other;
+        while (current) {
+          if (current === value) return true;
+          current = current.parentElement;
+        }
+        return false;
+      }
+    };
+    return value;
+  };
+  const content = element('');
+  const paragraph = element('First complete sentence. Second complete sentence.', content);
+  const first = element('First complete sentence.', paragraph);
+  const second = element('Second complete sentence.', paragraph);
+  const list = element('First bullet Second bullet', content);
+  const bullet = element('First bullet', list);
+  content.querySelectorAll = () => [paragraph, first, second, list, bullet];
+  const sentence = selectionContextForUnits(content, [first]);
+  assert.equal(sentence.quote, 'First complete sentence.');
+  assert.equal(sentence.surroundingText, 'First complete sentence. Second complete sentence.');
+  assert.equal(sentence.anchor, first);
+  const paragraphSelection = selectionContextForUnits(content, [first, second]);
+  assert.equal(paragraphSelection.quote, 'First complete sentence.\n\nSecond complete sentence.');
+  assert.equal(paragraphSelection.surroundingText, 'First complete sentence. Second complete sentence.');
+  const bulletSelection = selectionContextForUnits(content, [bullet]);
+  assert.equal(bulletSelection.quote, 'First bullet');
+  assert.equal(bulletSelection.surroundingText, 'First bullet Second bullet');
+});
+
+test('drag activation is scroll-safe on touch and flexible with a mouse', () => {
+  assert.equal(shouldStartElementDrag('mouse', 3, 4), false);
+  assert.equal(shouldStartElementDrag('mouse', 0, 20), true);
+  assert.equal(shouldStartElementDrag('touch', 0, 20), false);
+  assert.equal(shouldStartElementDrag('touch', 20, 2), true);
+  assert.equal(shouldStartElementDrag('touch', 10, 10), false);
+  assert.equal(shouldStartElementDrag('pen', 20, 2), true);
 });
 
 test('proactive questions use the main model with a bounded structured request', async () => {
