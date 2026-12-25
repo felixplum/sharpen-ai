@@ -52,13 +52,13 @@ test('request options override the main model for small structured calls', async
   try {
     await requestMistral({ model: 'main-model', temperature: 0.7, maxTokens: 4000, timeoutMs: 1000, apiRoute: '/api/mistral' }, [{ role: 'user', content: 'Classify' }], {
       model: 'mistral-5-nano',
-      temperature: 0,
+      temperature: 1,
       maxTokens: 1024,
       json: true,
       timeoutMs: 1000
     });
     assert.equal(body.model, 'mistral-5-nano');
-    assert.equal(body.temperature, 0);
+    assert.equal(body.temperature, 1);
     assert.equal(body.maxTokens, 1024);
     assert.equal(body.json, true);
     assert.deepEqual(parseJsonContent('{"intent":"question"}'), { intent: 'question' });
@@ -78,6 +78,38 @@ test('requests without an override do not enable JSON mode', async () => {
     await requestMistral({ model: 'main-model', temperature: 0.2, maxTokens: 4000, timeoutMs: 1000, apiRoute: '/api/mistral' }, [{ role: 'user', content: 'Reply' }]);
     assert.equal(body.model, 'main-model');
     assert.equal(body.json, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('browser network failures are reported without the raw Failed to fetch error', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  try {
+    await assert.rejects(
+      requestMistral({ model: 'main-model', temperature: 0.2, maxTokens: 4000, timeoutMs: 1000, apiRoute: '/api/mistral' }, [{ role: 'user', content: 'Reply' }]),
+      error => {
+        assert.match(error.message, /Could not reach the Mistral service/);
+        assert.doesNotMatch(error.message, /Failed to fetch/);
+        return true;
+      }
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('a browser TypeError caused by the timeout is reported as a timeout', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => new Promise((resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(new TypeError('Failed to fetch')), { once: true });
+  });
+  try {
+    await assert.rejects(
+      requestMistral({ model: 'main-model', temperature: 0.2, maxTokens: 4000, timeoutMs: 10, apiRoute: '/api/mistral' }, [{ role: 'user', content: 'Reply' }]),
+      /Mistral request timed out/
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

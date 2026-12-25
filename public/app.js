@@ -440,7 +440,7 @@ function handleSelectionOutsidePointerDown(event) {
 export async function classifyIntent(currentSettings, text, context = {}) {
   const data = await requestMistral(currentSettings, createIntentMessages(text, context), {
     model: INTENT_MODEL,
-    temperature: 0,
+    temperature: 1,
     maxTokens: 1024,
     json: true,
     timeoutMs: Math.min(currentSettings.timeoutMs, 30000)

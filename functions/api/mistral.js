@@ -1,5 +1,6 @@
 const DEFAULT_API_URL = 'https://api.mistral.ai/v1/chat/completions';
 const LARGE_4_MODELS = new Set(['mistral-large', 'mistral-large-4', 'mistral-large-4-0', 'mistral-large-latest']);
+const MISTRAL_5_MODELS = new Set(['mistral-5-nano', 'mistral-5-0-nano', 'mistral-5-flash', 'mistral-5-0-flash']);
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -13,7 +14,7 @@ function validatePayload(payload) {
   if (typeof payload.model !== 'string' || !/^[a-zA-Z0-9._-]{1,120}$/.test(payload.model)) {
     throw new Error('Invalid model name.');
   }
-  if (!Number.isFinite(payload.temperature) || payload.temperature < 0 || payload.temperature > 1.5) {
+  if (payload.temperature !== undefined && (!Number.isFinite(payload.temperature) || payload.temperature < 0 || payload.temperature > 1.5)) {
     throw new Error('Temperature must be between 0 and 1.5.');
   }
   if (!Number.isInteger(payload.maxTokens) || payload.maxTokens < 1 || payload.maxTokens > 16384) {
@@ -27,9 +28,10 @@ function validatePayload(payload) {
       throw new Error('Each message needs a valid role and 1–60000 characters of content.');
     }
   }
+  const temperature = MISTRAL_5_MODELS.has(payload.model) && payload.temperature !== 1 ? undefined : payload.temperature;
   return {
     model: payload.model,
-    temperature: payload.temperature,
+    ...(temperature === undefined ? {} : { temperature }),
     max_tokens: payload.maxTokens,
     messages: payload.messages.map(message => ({ role: message.role, content: message.content })),
     ...(payload.json ? { response_format: { type: 'json_object' } } : {}),
@@ -64,11 +66,11 @@ export async function onRequestPost(context) {
     const data = await upstream.json().catch(() => ({}));
     if (!upstream.ok) {
       const detail = typeof data.message === 'string' ? data.message : `HTTP ${upstream.status}`;
-      return json({ error: `Mistral API error: ${detail}${payload.response_format ? '. The model may not support JSON mode.' : ''}` }, upstream.status);
+      return json({ error: `Mistral API error: ${detail}` }, upstream.status);
     }
     return json(data);
   } catch (error) {
-    if (error.name === 'AbortError') return json({ error: 'Mistral API request timed out.' }, 504);
+    if (error.name === 'AbortError' || controller.signal.aborted) return json({ error: 'Mistral API request timed out.' }, 504);
     return json({ error: 'Unable to reach the Mistral API.' }, 502);
   } finally {
     clearTimeout(timeout);

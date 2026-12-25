@@ -1,7 +1,11 @@
 export async function requestMistral(settings, messages, options = {}) {
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? settings.timeoutMs;
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   const externalSignal = options.signal;
   const abort = () => controller.abort();
   externalSignal?.addEventListener('abort', abort, { once: true });
@@ -22,7 +26,11 @@ export async function requestMistral(settings, messages, options = {}) {
     if (!response.ok) throw new Error(data.error || `Mistral request failed with HTTP ${response.status}.`);
     return data;
   } catch (error) {
-    if (error.name === 'AbortError') throw new Error(`Mistral request timed out after ${Math.round(timeoutMs / 1000)} seconds.`);
+    if (timedOut || (controller.signal.aborted && !externalSignal?.aborted)) {
+      throw new Error(`Mistral request timed out after ${Math.round(timeoutMs / 1000)} seconds.`);
+    }
+    if (error.name === 'AbortError' || externalSignal?.aborted) throw new Error('Mistral request was cancelled.');
+    if (error instanceof TypeError) throw new Error('Could not reach the Mistral service. Check your connection and try again.');
     throw error;
   } finally {
     clearTimeout(timeout);

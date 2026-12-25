@@ -26,7 +26,7 @@ test('Nano classifies a change request phrased as a question as feedback', async
     assert.equal(requests.length, 1);
     assert.equal(requests[0].model, INTENT_MODEL);
     assert.equal(requests[0].model, 'mistral-5-nano');
-    assert.equal(requests[0].temperature, 0);
+    assert.equal(requests[0].temperature, 1);
     assert.equal(requests[0].maxTokens, 1024);
     assert.equal(requests[0].json, true);
     assert.match(requests[0].messages[0].content, /change requests phrased as questions/);
